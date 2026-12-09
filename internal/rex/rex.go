@@ -161,9 +161,11 @@ func OpenPane(opts OpenOptions) (*OpenResult, error) {
 		"--focus=" + strconv.FormatBool(opts.Focus),
 		"--shell=none",
 		"--json",
-		"--",
-		jtBin,
 	}
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		splitArgs = append(splitArgs, "-c", cwd)
+	}
+	splitArgs = append(splitArgs, "--", jtBin)
 
 	out, err := runRex(splitArgs...)
 	if err != nil {

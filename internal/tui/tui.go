@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -33,24 +34,35 @@ type flashClearMsg struct {
 
 type watchEventMsg struct{}
 
+type followMode int
+
+const (
+	followGlobal followMode = iota // follows any agent update across all projects
+	followLocal                    // locked to cwd's bound project (ignores other repos' updates)
+	followPinned                   // user manually browsed to another profile/project
+)
+
 type model struct {
-	store       *store.Store
-	watcher     *fsnotify.Watcher
-	watchCh     chan struct{}
-	state       *store.State
-	loadErr     error
-	width       int
-	height      int
-	profileIdx  int
-	projectIdx  int
-	scroll      int
-	autoFollow  bool
-	showAllDone bool
-	lastSeq     int64
-	flashSeq    int64
-	flashTodoID int
-	flashAction string
-	flashActive bool
+	store        *store.Store
+	watcher      *fsnotify.Watcher
+	watchCh      chan struct{}
+	cwd          string
+	envTarget    string
+	state        *store.State
+	loadErr      error
+	width        int
+	height       int
+	profileIdx   int
+	projectIdx   int
+	scroll       int
+	mode         followMode
+	preferGlobal bool
+	showAllDone  bool
+	lastSeq      int64
+	flashSeq     int64
+	flashTodoID  int
+	flashAction  string
+	flashActive  bool
 }
 
 var (
@@ -193,18 +205,21 @@ func Run(st *store.Store) error {
 		}()
 	}
 
+	cwd, _ := os.Getwd()
 	m := model{
-		store:      st,
-		watcher:    watcher,
-		watchCh:    watchCh,
-		state:      initial,
-		loadErr:    err,
-		autoFollow: true,
+		store:     st,
+		watcher:   watcher,
+		watchCh:   watchCh,
+		cwd:       cwd,
+		envTarget: strings.TrimSpace(os.Getenv("JT_PROJECT")),
+		state:     initial,
+		loadErr:   err,
+		mode:      followGlobal,
 	}
 	if initial.LastEvent != nil {
 		m.lastSeq = initial.LastEvent.Seq
 	}
-	m.syncSelectionToActive()
+	m.initFollowTarget()
 
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, runErr := p.Run()
@@ -256,23 +271,68 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state = msg.state
 		var cmds []tea.Cmd
 
+		// If opened in a repo before --bind was run, auto-lock to the newly bound project.
+		if m.mode == followGlobal && !m.preferGlobal {
+			if bp, bpr, ok := m.resolveLocalBinding(); ok {
+				m.mode = followLocal
+				m.selectByName(bp, bpr)
+			}
+		}
+
 		if m.state.LastEvent != nil && m.state.LastEvent.Seq != m.lastSeq {
 			ev := m.state.LastEvent
 			m.lastSeq = ev.Seq
-			m.flashSeq = ev.Seq
-			m.flashTodoID = ev.TodoID
-			m.flashAction = ev.Action
-			m.flashActive = true
-			if m.autoFollow {
+
+			switch m.mode {
+			case followLocal:
+				bp, bpr, ok := m.resolveLocalBinding()
+				if ok {
+					m.selectByName(bp, bpr)
+					if ev.Profile == bp && ev.Project == bpr {
+						m.triggerFlash(ev)
+						seq := ev.Seq
+						cmds = append(cmds, tea.Tick(flashDuration, func(time.Time) tea.Msg {
+							return flashClearMsg{seq: seq}
+						}))
+					}
+				} else {
+					// Binding was removed; fall back to global follow.
+					m.mode = followGlobal
+					m.selectByName(ev.Profile, ev.Project)
+					m.scroll = 0
+					m.triggerFlash(ev)
+					seq := ev.Seq
+					cmds = append(cmds, tea.Tick(flashDuration, func(time.Time) tea.Msg {
+						return flashClearMsg{seq: seq}
+					}))
+				}
+			case followGlobal:
 				m.selectByName(ev.Profile, ev.Project)
 				m.scroll = 0
+				m.triggerFlash(ev)
+				seq := ev.Seq
+				cmds = append(cmds, tea.Tick(flashDuration, func(time.Time) tea.Msg {
+					return flashClearMsg{seq: seq}
+				}))
+			case followPinned:
+				prof, proj := m.currentSelection()
+				if prof != nil && proj != nil && ev.Profile == prof.Name && ev.Project == proj.Name {
+					m.triggerFlash(ev)
+					seq := ev.Seq
+					cmds = append(cmds, tea.Tick(flashDuration, func(time.Time) tea.Msg {
+						return flashClearMsg{seq: seq}
+					}))
+				}
 			}
-			seq := ev.Seq
-			cmds = append(cmds, tea.Tick(flashDuration, func(time.Time) tea.Msg {
-				return flashClearMsg{seq: seq}
-			}))
-		} else if m.autoFollow {
-			m.syncSelectionToActive()
+		} else {
+			switch m.mode {
+			case followLocal:
+				if bp, bpr, ok := m.resolveLocalBinding(); ok {
+					m.selectByName(bp, bpr)
+				}
+			case followGlobal:
+				m.syncSelectionToActive()
+			}
 		}
 		m.clampSelection()
 		return m, tea.Batch(cmds...)
@@ -288,11 +348,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q", "ctrl+c":
 			return m, tea.Quit
 		case "f":
-			m.autoFollow = !m.autoFollow
-			if m.autoFollow {
-				m.syncSelectionToActive()
-				m.scroll = 0
-			}
+			m.toggleFollowMode()
 			return m, nil
 		case "c":
 			m.showAllDone = !m.showAllDone
@@ -311,7 +367,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "tab":
 			if len(m.state.Profiles) > 1 {
-				m.autoFollow = false
+				m.mode = followPinned
 				m.profileIdx = (m.profileIdx + 1) % len(m.state.Profiles)
 				m.projectIdx = 0
 				m.scroll = 0
@@ -319,7 +375,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "shift+tab":
 			if len(m.state.Profiles) > 1 {
-				m.autoFollow = false
+				m.mode = followPinned
 				m.profileIdx = (m.profileIdx - 1 + len(m.state.Profiles)) % len(m.state.Profiles)
 				m.projectIdx = 0
 				m.scroll = 0
@@ -332,9 +388,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.stepProject(-1)
 			return m, nil
 		case "1", "2", "3", "4", "5", "6", "7", "8", "9":
-			idx := int(msg.String()[0]-'1')
+			idx := int(msg.String()[0] - '1')
 			if idx >= 0 && idx < len(m.state.Profiles) {
-				m.autoFollow = false
+				m.mode = followPinned
 				m.profileIdx = idx
 				m.projectIdx = 0
 				m.scroll = 0
@@ -364,11 +420,81 @@ func (m *model) stepProject(delta int) {
 	if len(all) <= 1 {
 		return
 	}
-	m.autoFollow = false
+	m.mode = followPinned
 	next := (cur + delta + len(all)) % len(all)
 	m.profileIdx = all[next].p
 	m.projectIdx = all[next].pr
 	m.scroll = 0
+}
+
+func (m *model) resolveLocalBinding() (string, string, bool) {
+	if m.state == nil {
+		return "", "", false
+	}
+	if m.envTarget != "" {
+		if p, pr, ok := store.ParseTargetPair(m.envTarget); ok {
+			if _, proj := m.state.FindProject(p, pr); proj != nil {
+				return p, pr, true
+			}
+		}
+	}
+	if m.cwd != "" {
+		if p, pr, ok := m.state.LookupBinding(m.cwd); ok {
+			if _, proj := m.state.FindProject(p, pr); proj != nil {
+				return p, pr, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func (m *model) initFollowTarget() {
+	if bp, bpr, ok := m.resolveLocalBinding(); ok {
+		m.mode = followLocal
+		m.selectByName(bp, bpr)
+		m.clampSelection()
+		return
+	}
+	m.mode = followGlobal
+	m.syncSelectionToActive()
+}
+
+func (m *model) toggleFollowMode() {
+	bp, bpr, hasLocal := m.resolveLocalBinding()
+	switch m.mode {
+	case followLocal:
+		// Switch from repo-locked to global follow.
+		m.mode = followGlobal
+		m.preferGlobal = true
+		m.syncSelectionToActive()
+		m.scroll = 0
+	case followGlobal:
+		if hasLocal {
+			m.mode = followLocal
+			m.preferGlobal = false
+			m.selectByName(bp, bpr)
+			m.scroll = 0
+		} else {
+			m.mode = followPinned
+		}
+	case followPinned:
+		if hasLocal {
+			m.mode = followLocal
+			m.preferGlobal = false
+			m.selectByName(bp, bpr)
+		} else {
+			m.mode = followGlobal
+			m.syncSelectionToActive()
+		}
+		m.scroll = 0
+	}
+}
+
+func (m *model) triggerFlash(ev *store.Event) {
+	m.flashSeq = ev.Seq
+	m.flashTodoID = ev.TodoID
+	m.flashAction = ev.Action
+	m.flashActive = true
 }
 
 func (m *model) syncSelectionToActive() {
@@ -474,10 +600,14 @@ func (m model) renderEmpty(w, h int) string {
 }
 
 func (m model) followBadge() string {
-	if m.autoFollow {
+	switch m.mode {
+	case followLocal:
+		return styleFollowOn.Render("● LOCAL")
+	case followGlobal:
 		return styleFollowOn.Render("● LIVE")
+	default:
+		return styleFollowOff.Render("○ PINNED")
 	}
-	return styleFollowOff.Render("○ PINNED")
 }
 
 func (m model) renderNarrow(w, h int) string {
