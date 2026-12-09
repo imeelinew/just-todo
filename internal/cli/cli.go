@@ -14,7 +14,7 @@ import (
 	"github.com/imeelinew/just-todo/internal/store"
 )
 
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 type parsedArgs struct {
 	flags map[string]string
@@ -98,6 +98,14 @@ func (p *parsedArgs) hasBool(names ...string) bool {
 	return false
 }
 
+func printWriteOutput(w io.Writer, st *store.State, prof, proj string, verbose bool) {
+	if verbose {
+		fmt.Fprint(w, st.FormatCompact(prof, proj))
+		return
+	}
+	fmt.Fprint(w, st.FormatOneLine(prof, proj))
+}
+
 func Run(st *store.Store, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		printHelp(stdout)
@@ -124,6 +132,8 @@ func Run(st *store.Store, args []string, stdout, stderr io.Writer) int {
 		err = cmdAdd(st, rest, stdout)
 	case "doing", "start":
 		err = cmdSetStatus(st, rest, store.StatusDoing, stdout)
+	case "block", "blocked":
+		err = cmdBlock(st, rest, stdout)
 	case "done", "finish":
 		err = cmdSetStatus(st, rest, store.StatusDone, stdout)
 	case "todo", "reset":
@@ -177,15 +187,26 @@ func looksLikeTargetPair(s string) bool {
 	return ok
 }
 
+func parseSingleID(s string) (int, bool) {
+	s = strings.TrimPrefix(strings.TrimSpace(s), "#")
+	if s == "" {
+		return 0, false
+	}
+	id, err := strconv.Atoi(s)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}
+
 func parseIDs(raw []string) ([]int, error) {
 	ids := make([]int, 0, len(raw))
 	for _, s := range raw {
-		s = strings.TrimPrefix(strings.TrimSpace(s), "#")
-		if s == "" {
+		if strings.TrimSpace(s) == "" {
 			continue
 		}
-		id, err := strconv.Atoi(s)
-		if err != nil || id <= 0 {
+		id, ok := parseSingleID(s)
+		if !ok {
 			return nil, fmt.Errorf("invalid todo id %q", s)
 		}
 		ids = append(ids, id)
@@ -229,13 +250,14 @@ func cmdUse(st *store.Store, args []string, stdout io.Writer) error {
 		return err
 	}
 	if len(pa.pos) == 0 {
-		return errors.New("usage: jt use <profile>/<project> [--bind]")
+		return errors.New("usage: jt use <profile>/<project> [--bind] [-v]")
 	}
 	target := pa.pos[0]
 	bind := pa.hasBool("bind", "b")
+	verbose := pa.hasBool("v", "verbose")
 	cwd := currentCwd()
 
-	var prof, proj string
+	var prof, proj, boundDir string
 	updated, err := st.Update(func(s *store.State) error {
 		var err error
 		prof, proj, err = s.ResolveTarget(target, "", cwd)
@@ -246,7 +268,8 @@ func cmdUse(st *store.Store, args []string, stdout io.Writer) error {
 			return err
 		}
 		if bind && cwd != "" {
-			return s.BindDir(cwd, prof, proj)
+			boundDir, err = s.BindDir(cwd, prof, proj)
+			return err
 		}
 		s.RecordEvent(prof, proj, 0, "use")
 		return nil
@@ -254,10 +277,10 @@ func cmdUse(st *store.Store, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if bind && cwd != "" {
-		fmt.Fprintf(stdout, "bound %s -> %s/%s\n", cwd, prof, proj)
+	if boundDir != "" {
+		fmt.Fprintf(stdout, "bound %s -> %s/%s\n", boundDir, prof, proj)
 	}
-	fmt.Fprint(stdout, updated.FormatCompact(prof, proj))
+	printWriteOutput(stdout, updated, prof, proj, verbose)
 	return nil
 }
 
@@ -276,13 +299,14 @@ func cmdPlan(st *store.Store, args []string, stdout io.Writer) error {
 		pos = pos[1:]
 	}
 	if len(pos) == 0 {
-		return errors.New("usage: jt plan [profile/project] \"Step 1\" \"Step 2\" ... [--start] [--replace] [--bind] [--open]")
+		return errors.New("usage: jt plan [profile/project] \"[x] Done\" \"[~] Doing\" \"Next\" [--start] [--replace] [--bind] [--open] [-v]")
 	}
 
 	startFirst := pa.hasBool("start", "s")
 	replace := pa.hasBool("replace", "r")
 	bind := pa.hasBool("bind", "b")
 	openHUD := pa.hasBool("open", "o")
+	verbose := pa.hasBool("v", "verbose")
 	cwd := currentCwd()
 
 	var prof, proj string
@@ -296,7 +320,7 @@ func cmdPlan(st *store.Store, args []string, stdout io.Writer) error {
 			return err
 		}
 		if bind && cwd != "" {
-			if err := s.BindDir(cwd, prof, proj); err != nil {
+			if _, err := s.BindDir(cwd, prof, proj); err != nil {
 				return err
 			}
 		}
@@ -308,7 +332,7 @@ func cmdPlan(st *store.Store, args []string, stdout io.Writer) error {
 	if openHUD {
 		_, _ = rex.OpenPane(rex.OpenOptions{})
 	}
-	fmt.Fprint(stdout, updated.FormatCompact(prof, proj))
+	printWriteOutput(stdout, updated, prof, proj, verbose)
 	return nil
 }
 
@@ -327,11 +351,12 @@ func cmdAdd(st *store.Store, args []string, stdout io.Writer) error {
 		pos = pos[1:]
 	}
 	if len(pos) == 0 {
-		return errors.New("usage: jt add [profile/project] \"Task title\" [--doing] [--bind]")
+		return errors.New("usage: jt add [profile/project] \"Task title\" [--doing] [--bind] [-v]")
 	}
 
 	doing := pa.hasBool("doing", "start", "s")
 	bind := pa.hasBool("bind", "b")
+	verbose := pa.hasBool("v", "verbose")
 	cwd := currentCwd()
 
 	var prof, proj string
@@ -351,7 +376,7 @@ func cmdAdd(st *store.Store, args []string, stdout io.Writer) error {
 			}
 		}
 		if bind && cwd != "" {
-			if err := s.BindDir(cwd, prof, proj); err != nil {
+			if _, err := s.BindDir(cwd, prof, proj); err != nil {
 				return err
 			}
 		}
@@ -360,7 +385,61 @@ func cmdAdd(st *store.Store, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprint(stdout, updated.FormatCompact(prof, proj))
+	printWriteOutput(stdout, updated, prof, proj, verbose)
+	return nil
+}
+
+func cmdBlock(st *store.Store, args []string, stdout io.Writer) error {
+	pa, err := parseFlexibleArgs(args, map[string]bool{
+		"p":       true,
+		"project": true,
+		"reason":  true,
+		"r":       true,
+	})
+	if err != nil {
+		return err
+	}
+	explicit := pa.flagVal("p", "project")
+	reason := pa.flagVal("reason", "r")
+	verbose := pa.hasBool("v", "verbose")
+	pos := pa.pos
+	if explicit == "" && len(pos) >= 2 && looksLikeTargetPair(pos[0]) {
+		explicit = pos[0]
+		pos = pos[1:]
+	}
+
+	var ids []int
+	var tail []string
+	for i, tok := range pos {
+		if id, ok := parseSingleID(tok); ok && len(tail) == 0 {
+			ids = append(ids, id)
+		} else {
+			tail = pos[i:]
+			break
+		}
+	}
+	if len(ids) == 0 {
+		return errors.New("usage: jt block <id...> [reason] [-p profile/project] [-v]")
+	}
+	if reason == "" && len(tail) > 0 {
+		reason = strings.Join(tail, " ")
+	}
+
+	cwd := currentCwd()
+	var prof, proj string
+	updated, err := st.Update(func(s *store.State) error {
+		var err error
+		prof, proj, err = s.ResolveTarget(explicit, envProject(), cwd)
+		if err != nil {
+			return err
+		}
+		_, err = s.BlockTodos(prof, proj, ids, reason)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	printWriteOutput(stdout, updated, prof, proj, verbose)
 	return nil
 }
 
@@ -379,13 +458,14 @@ func cmdSetStatus(st *store.Store, args []string, status store.Status, stdout io
 		pos = pos[1:]
 	}
 	advanceNext := pa.hasBool("next", "n")
+	verbose := pa.hasBool("v", "verbose")
 	cwd := currentCwd()
 
 	if len(pos) == 0 && status == store.StatusDone && advanceNext {
 		return cmdNext(st, args, stdout)
 	}
 	if len(pos) == 0 {
-		return fmt.Errorf("usage: jt %s <id...> [-p profile/project]", status)
+		return fmt.Errorf("usage: jt %s <id...> [-p profile/project] [-v]", status)
 	}
 	ids, err := parseIDs(pos)
 	if err != nil {
@@ -405,7 +485,7 @@ func cmdSetStatus(st *store.Store, args []string, status store.Status, stdout io
 	if err != nil {
 		return err
 	}
-	fmt.Fprint(stdout, updated.FormatCompact(prof, proj))
+	printWriteOutput(stdout, updated, prof, proj, verbose)
 	return nil
 }
 
@@ -421,6 +501,7 @@ func cmdNext(st *store.Store, args []string, stdout io.Writer) error {
 	if explicit == "" && len(pa.pos) > 0 && looksLikeTargetPair(pa.pos[0]) {
 		explicit = pa.pos[0]
 	}
+	verbose := pa.hasBool("v", "verbose")
 	cwd := currentCwd()
 
 	var prof, proj string
@@ -436,7 +517,7 @@ func cmdNext(st *store.Store, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprint(stdout, updated.FormatCompact(prof, proj))
+	printWriteOutput(stdout, updated, prof, proj, verbose)
 	return nil
 }
 
@@ -449,16 +530,17 @@ func cmdRename(st *store.Store, args []string, stdout io.Writer) error {
 		return err
 	}
 	explicit := pa.flagVal("p", "project")
+	verbose := pa.hasBool("v", "verbose")
 	pos := pa.pos
 	if explicit == "" && len(pos) >= 3 && looksLikeTargetPair(pos[0]) {
 		explicit = pos[0]
 		pos = pos[1:]
 	}
 	if len(pos) < 2 {
-		return errors.New("usage: jt rename <id> \"New title\" [-p profile/project]")
+		return errors.New("usage: jt rename <id> \"New title\" [-p profile/project] [-v]")
 	}
-	ids, err := parseIDs([]string{pos[0]})
-	if err != nil || len(ids) != 1 {
+	id, ok := parseSingleID(pos[0])
+	if !ok {
 		return fmt.Errorf("invalid todo id %q", pos[0])
 	}
 	newTitle := strings.Join(pos[1:], " ")
@@ -471,13 +553,13 @@ func cmdRename(st *store.Store, args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		_, err = s.RenameTodo(prof, proj, ids[0], newTitle)
+		_, err = s.RenameTodo(prof, proj, id, newTitle)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	fmt.Fprint(stdout, updated.FormatCompact(prof, proj))
+	printWriteOutput(stdout, updated, prof, proj, verbose)
 	return nil
 }
 
@@ -490,13 +572,14 @@ func cmdRemove(st *store.Store, args []string, stdout io.Writer) error {
 		return err
 	}
 	explicit := pa.flagVal("p", "project")
+	verbose := pa.hasBool("v", "verbose")
 	pos := pa.pos
 	if explicit == "" && len(pos) >= 2 && looksLikeTargetPair(pos[0]) {
 		explicit = pos[0]
 		pos = pos[1:]
 	}
 	if len(pos) == 0 {
-		return errors.New("usage: jt rm <id...> [-p profile/project]")
+		return errors.New("usage: jt rm <id...> [-p profile/project] [-v]")
 	}
 	ids, err := parseIDs(pos)
 	if err != nil {
@@ -517,7 +600,7 @@ func cmdRemove(st *store.Store, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprint(stdout, updated.FormatCompact(prof, proj))
+	printWriteOutput(stdout, updated, prof, proj, verbose)
 	return nil
 }
 
@@ -534,6 +617,7 @@ func cmdClear(st *store.Store, args []string, stdout io.Writer) error {
 		explicit = pa.pos[0]
 	}
 	doneOnly := pa.hasBool("done", "d")
+	verbose := pa.hasBool("v", "verbose")
 	cwd := currentCwd()
 
 	var prof, proj string
@@ -549,7 +633,7 @@ func cmdClear(st *store.Store, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprint(stdout, updated.FormatCompact(prof, proj))
+	printWriteOutput(stdout, updated, prof, proj, verbose)
 	return nil
 }
 
@@ -672,22 +756,32 @@ func printProfileSummary(w io.Writer, prof store.Profile, activeProf, activeProj
 		return
 	}
 	for _, proj := range prof.Projects {
-		doing, _, done := proj.Counts()
+		doing, blocked, _, done := proj.Counts()
 		total := len(proj.Todos)
 		marker := " "
 		if prof.Name == activeProf && proj.Name == activeProj {
 			marker = "*"
 		}
-		doingBadge := ""
+		badge := ""
 		if doing > 0 {
 			for _, td := range proj.Todos {
 				if td.Status == store.StatusDoing {
-					doingBadge = fmt.Sprintf("  ● #%d %s", td.ID, td.Title)
+					badge = fmt.Sprintf("  ● #%d %s", td.ID, td.Title)
+					break
+				}
+			}
+		} else if blocked > 0 {
+			for _, td := range proj.Todos {
+				if td.Status == store.StatusBlocked {
+					badge = fmt.Sprintf("  ▲ #%d %s", td.ID, td.Title)
+					if td.Reason != "" {
+						badge += " (" + td.Reason + ")"
+					}
 					break
 				}
 			}
 		}
-		fmt.Fprintf(w, " %s %-20s %d/%d%s\n", marker, proj.Name, done, total, doingBadge)
+		fmt.Fprintf(w, " %s %-20s %d/%d%s\n", marker, proj.Name, done, total, badge)
 	}
 }
 
@@ -727,24 +821,26 @@ func printHelp(w io.Writer) {
 
 Usage:
   jt                                           Open pure-display live TUI
-  jt open [--ratio 30] [--split right]         Open HUD in a Rex side pane (idempotent)
+  jt open [--split right|below] [--ratio 30]   Open HUD in a Rex pane (idempotent)
 
-Agent Write Commands:
-  jt plan [profile/project] "A" "B" [--start] [--replace] [--bind] [--open]
-  jt add  [profile/project] "Task"  [--doing] [--bind]
-  jt next [-p profile/project]                 Finish current doing & start next todo
-  jt doing <id...> [-p profile/project]        Mark todo(s) in progress
-  jt done  <id...> [--next] [-p target]        Mark todo(s) done
-  jt todo  <id...> [-p profile/project]        Reset todo(s) to pending
-  jt rename <id> "New title" [-p target]       Rename a todo
-  jt rm    <id...> [-p profile/project]        Remove todo(s)
-  jt clear [--done] [-p profile/project]       Clear done or all todos
-  jt use   <profile>/<project> [--bind]        Set active project (and bind cwd)
+Agent Write Commands (1-line summary by default; pass -v for full list):
+  jt plan [profile/project] "[x] Done" "[~] Doing" "[!] Blocked" "Next"
+          [--start] [--replace] [--bind] [--open] [-v]
+  jt add  [profile/project] "Task" [--doing] [--bind] [-v]
+  jt next [-p profile/project] [-v]            Finish current doing & start next todo
+  jt doing <id...> [-p profile/project] [-v]   Mark todo(s) in progress
+  jt block <id...> [reason] [-p target] [-v]   Mark todo(s) blocked (optional reason)
+  jt done  <id...> [--next] [-p target] [-v]   Mark todo(s) done
+  jt todo  <id...> [-p profile/project] [-v]   Reset todo(s) to pending
+  jt rename <id> "New title" [-p target] [-v]  Rename a todo
+  jt rm    <id...> [-p profile/project] [-v]   Remove todo(s)
+  jt clear [--done] [-p profile/project] [-v]  Clear done or all todos
+  jt use   <profile>/<project> [--bind] [-v]   Set active project (bind git root)
   jt rm-project <profile>/<project>            Delete a project
   jt rm-profile <profile>                      Delete a profile
 
 Read & Integration:
-  jt status [-p profile/project] [--json]      Compact snapshot of active project
+  jt status [-p profile/project] [--json]      Full snapshot of active project
   jt ls [profile[/project]] [--json]           List all profiles & projects
   jt skill install [--dir PATH]                Install global agent SKILL.md
   jt mcp                                       Start stdio MCP server

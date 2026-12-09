@@ -15,7 +15,7 @@ import (
 const (
 	protocolVersion = "2024-11-05"
 	serverName      = "just-todo"
-	serverVersion   = "0.1.0"
+	serverVersion   = "0.2.0"
 )
 
 type rpcRequest struct {
@@ -61,7 +61,6 @@ func ServeStdio(st *store.Store, r io.Reader, w io.Writer) error {
 			})
 			continue
 		}
-		// Notifications have no ID and expect no response.
 		if len(req.ID) == 0 || string(req.ID) == "null" {
 			continue
 		}
@@ -132,23 +131,23 @@ func listTools() []toolDef {
 		},
 		{
 			Name:        "jt_plan",
-			Description: "Bulk-add a plan of todo titles to a profile/project (auto-creating them if needed). Set start_first=true to mark the first item doing.",
+			Description: "Bulk-add todo titles to a profile/project (auto-creating them if needed). Supports optional status prefixes: [x] done, [~] doing, [!] blocked.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"titles"},
 				"properties": map[string]any{
 					"target": map[string]any{
 						"type":        "string",
-						"description": "Target profile/project (e.g. personal/just-todo). Optional if an active project or directory binding exists.",
+						"description": "Target profile/project (e.g. personal/just-todo). Optional if bound or active.",
 					},
 					"titles": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string"},
-						"description": "Ordered list of concise todo titles in the user's conversation language.",
+						"description": "Ordered list of concise todo titles in the user's conversation language. Optional prefixes: [x] done, [~] doing, [!] blocked.",
 					},
 					"start_first": map[string]any{
 						"type":        "boolean",
-						"description": "Mark the first added item as doing if nothing is doing yet.",
+						"description": "Mark the first pending item as doing if nothing is doing yet.",
 					},
 					"replace": map[string]any{
 						"type":        "boolean",
@@ -159,14 +158,14 @@ func listTools() []toolDef {
 		},
 		{
 			Name:        "jt_update",
-			Description: "Update todos in a project. Actions: next (finish current doing & start next todo), add, doing, done, todo, rename, rm, clear_done.",
+			Description: "Update todos in a project. Actions: next (finish current doing & start next todo), add, doing, block, done, todo, rename, rm, clear_done.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"action"},
 				"properties": map[string]any{
 					"action": map[string]any{
 						"type": "string",
-						"enum": []string{"next", "add", "doing", "done", "todo", "rename", "rm", "clear_done"},
+						"enum": []string{"next", "add", "doing", "block", "done", "todo", "rename", "rm", "clear_done"},
 					},
 					"target": map[string]any{
 						"type":        "string",
@@ -175,11 +174,15 @@ func listTools() []toolDef {
 					"ids": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "integer"},
-						"description": "Todo IDs for doing/done/todo/rm/rename.",
+						"description": "Todo IDs for doing/block/done/todo/rm/rename.",
 					},
 					"title": map[string]any{
 						"type":        "string",
 						"description": "Todo title for add or rename.",
+					},
+					"reason": map[string]any{
+						"type":        "string",
+						"description": "Optional ephemeral blocker reason when action=block.",
 					},
 					"advance_next": map[string]any{
 						"type":        "boolean",
@@ -269,7 +272,7 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 		for _, prof := range s.Profiles {
 			fmt.Fprintf(&b, "%s/\n", prof.Name)
 			for _, proj := range prof.Projects {
-				_, _, done := proj.Counts()
+				_, _, _, done := proj.Counts()
 				fmt.Fprintf(&b, "  %s (%d/%d)\n", proj.Name, done, len(proj.Todos))
 			}
 		}
@@ -302,7 +305,7 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 		if err != nil {
 			return "", err
 		}
-		return updated.FormatCompact(prof, proj), nil
+		return updated.FormatOneLine(prof, proj), nil
 
 	case "jt_update":
 		var args struct {
@@ -310,6 +313,7 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 			Target      string `json:"target"`
 			IDs         []int  `json:"ids"`
 			Title       string `json:"title"`
+			Reason      string `json:"reason"`
 			AdvanceNext bool   `json:"advance_next"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
@@ -329,6 +333,8 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 				_, err = s.AddTodos(prof, proj, []string{args.Title}, false, false)
 			case "doing":
 				_, _, err = s.SetStatus(prof, proj, args.IDs, store.StatusDoing, false)
+			case "block":
+				_, err = s.BlockTodos(prof, proj, args.IDs, args.Reason)
 			case "done":
 				_, _, err = s.SetStatus(prof, proj, args.IDs, store.StatusDone, args.AdvanceNext)
 			case "todo":
@@ -350,7 +356,7 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 		if err != nil {
 			return "", err
 		}
-		return updated.FormatCompact(prof, proj), nil
+		return updated.FormatOneLine(prof, proj), nil
 
 	case "jt_open":
 		var args struct {

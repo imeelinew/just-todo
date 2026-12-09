@@ -10,12 +10,12 @@ import (
 func TestTUIRenderNarrowAndWide(t *testing.T) {
 	s := store.NewEmptyState()
 	_, _ = s.AddTodos("personal", "just-todo", []string{
-		"Design store",
-		"Build CLI",
+		"[x] Design store",
+		"[~] Build CLI",
 		"Build TUI",
-		"Add Rex hook",
+		"Deploy prod",
 	}, true, false)
-	_, _, _ = s.AdvanceNext("personal", "just-todo")
+	_, _ = s.BlockTodos("personal", "just-todo", []int{4}, "等待发布确认")
 	_, _ = s.AddTodos("work", "api", []string{"Fix auth"}, false, false)
 
 	m := model{
@@ -31,10 +31,11 @@ func TestTUIRenderNarrowAndWide(t *testing.T) {
 		t.Fatalf("unexpected narrow render:\n%s", narrow)
 	}
 
+	m.selectByName("personal", "just-todo")
 	m.width = 100
 	m.height = 24
 	wide := m.View()
-	if !strings.Contains(wide, "JUST-TODO") || !strings.Contains(wide, "PERSONAL") || !strings.Contains(wide, "WORK") {
+	if !strings.Contains(wide, "JUST-TODO") || !strings.Contains(wide, "BLOCKED") || !strings.Contains(wide, "等待发布确认") {
 		t.Fatalf("unexpected wide render:\n%s", wide)
 	}
 }

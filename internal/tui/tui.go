@@ -103,6 +103,16 @@ var (
 			Bold(true).
 			Foreground(colorPrimary)
 
+	styleBlockedBar = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(colorFlash)
+
+	styleBlockedTitle = lipgloss.NewStyle().
+				Foreground(colorPrimary)
+
+	styleBlockedReason = lipgloss.NewStyle().
+				Foreground(colorFlash)
+
 	styleTodoBullet = lipgloss.NewStyle().
 			Foreground(colorSecondary)
 
@@ -590,7 +600,7 @@ func (m model) renderProfileTabs(maxW int) string {
 }
 
 func (m model) renderProjectHeader(proj *store.Project, width int, showProfilePrefix bool, profileName string) string {
-	_, _, done := proj.Counts()
+	_, _, _, done := proj.Counts()
 	total := len(proj.Todos)
 
 	name := proj.Name
@@ -626,7 +636,7 @@ func (m model) renderSidebar(width, height int) string {
 			continue
 		}
 		for j, proj := range prof.Projects {
-			doing, _, done := proj.Counts()
+			doing, blocked, _, done := proj.Counts()
 			total := len(proj.Todos)
 			selected := i == m.profileIdx && j == m.projectIdx
 
@@ -637,6 +647,8 @@ func (m model) renderSidebar(width, height int) string {
 			indicator := " "
 			if doing > 0 {
 				indicator = styleDoingBar.Render("●")
+			} else if blocked > 0 {
+				indicator = styleBlockedBar.Render("▲")
 			} else if total > 0 && done == total {
 				indicator = styleDoneBullet.Render("✓")
 			}
@@ -666,11 +678,13 @@ func (m model) renderTodoList(profileName string, proj *store.Project, width, he
 		return styleFooter.Render("No todos in this project yet.")
 	}
 
-	var doingItems, todoItems, doneItems []store.Todo
+	var doingItems, blockedItems, todoItems, doneItems []store.Todo
 	for _, td := range proj.Todos {
 		switch td.Status {
 		case store.StatusDoing:
 			doingItems = append(doingItems, td)
+		case store.StatusBlocked:
+			blockedItems = append(blockedItems, td)
 		case store.StatusDone:
 			doneItems = append(doneItems, td)
 		default:
@@ -697,6 +711,19 @@ func (m model) renderTodoList(profileName string, proj *store.Project, width, he
 		for _, td := range doingItems {
 			lines = append(lines, renderDoingItem(td, width, isFlashed(td.ID))...)
 		}
+		if len(blockedItems) > 0 || len(todoItems) > 0 || len(doneItems) > 0 {
+			lines = append(lines, "")
+		}
+	}
+
+	// BLOCKED
+	if len(blockedItems) > 0 {
+		if !compact {
+			lines = append(lines, styleSectionHeader.Render("BLOCKED"))
+		}
+		for _, td := range blockedItems {
+			lines = append(lines, renderBlockedItem(td, width, isFlashed(td.ID))...)
+		}
 		if len(todoItems) > 0 || len(doneItems) > 0 {
 			lines = append(lines, "")
 		}
@@ -718,7 +745,7 @@ func (m model) renderTodoList(profileName string, proj *store.Project, width, he
 	// DONE
 	if len(doneItems) > 0 {
 		if compact {
-			if len(doingItems) > 0 || len(todoItems) > 0 {
+			if len(doingItems) > 0 || len(blockedItems) > 0 || len(todoItems) > 0 {
 				lines = append(lines, styleDivider.Render(strings.Repeat("─", maxInt(1, width))))
 			}
 		} else {
@@ -788,6 +815,43 @@ func renderDoingItem(td store.Todo, width int, flashed bool) []string {
 	return out
 }
 
+func renderBlockedItem(td store.Todo, width int, flashed bool) []string {
+	idStr := fmt.Sprintf("#%d", td.ID)
+	tag := "WAIT"
+	if flashed {
+		tag = "★ WAIT"
+	}
+	tagRendered := styleBlockedBar.Render(tag)
+	prefix := styleBlockedBar.Render("▎▲ ") + styleTodoID.Render(idStr+" ")
+	prefixW := lipgloss.Width(prefix)
+	tagW := lipgloss.Width(tagRendered)
+
+	firstBudget := maxInt(10, width-prefixW-tagW-2)
+	wrapped := wrapWords(td.Title, firstBudget)
+	out := make([]string, 0, len(wrapped)+1)
+	for i, part := range wrapped {
+		if i == 0 {
+			left := prefix + styleBlockedTitle.Render(part)
+			out = append(out, joinLeftRight(left, tagRendered, width))
+		} else {
+			indent := styleBlockedBar.Render("▎") + strings.Repeat(" ", maxInt(1, prefixW-1))
+			out = append(out, indent+styleBlockedTitle.Render(part))
+		}
+	}
+	if td.Reason != "" {
+		reasonPrefix := styleBlockedBar.Render("▎  ↳ ")
+		rBudget := maxInt(10, width-lipgloss.Width(reasonPrefix)-1)
+		for i, part := range wrapWords(td.Reason, rBudget) {
+			if i == 0 {
+				out = append(out, reasonPrefix+styleBlockedReason.Render(part))
+			} else {
+				out = append(out, styleBlockedBar.Render("▎    ")+styleBlockedReason.Render(part))
+			}
+		}
+	}
+	return out
+}
+
 func renderTodoItem(td store.Todo, width int, flashed bool) []string {
 	idStr := fmt.Sprintf("#%d", td.ID)
 	prefix := " " + styleTodoBullet.Render("○ ") + styleTodoID.Render(idStr+" ")
@@ -848,7 +912,7 @@ func (m model) renderOtherProjectsLine(prof *store.Profile, active *store.Projec
 		if active != nil && p.Name == active.Name {
 			continue
 		}
-		_, _, done := p.Counts()
+		_, _, _, done := p.Counts()
 		items = append(items, fmt.Sprintf("%s %d/%d", p.Name, done, len(p.Todos)))
 	}
 	if len(items) == 0 {

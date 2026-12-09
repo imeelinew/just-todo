@@ -17,15 +17,17 @@ const CurrentVersion = 1
 type Status string
 
 const (
-	StatusTodo  Status = "todo"
-	StatusDoing Status = "doing"
-	StatusDone  Status = "done"
+	StatusTodo    Status = "todo"
+	StatusDoing   Status = "doing"
+	StatusBlocked Status = "blocked"
+	StatusDone    Status = "done"
 )
 
 type Todo struct {
 	ID     int    `json:"id"`
 	Title  string `json:"title"`
 	Status Status `json:"status"`
+	Reason string `json:"reason,omitempty"` // ephemeral blocker reason; cleared on unblocking
 }
 
 type Project struct {
@@ -273,6 +275,57 @@ func ParseTargetPair(raw string) (string, string, bool) {
 	return p, pr, true
 }
 
+// ParsePlanEntry extracts an optional status prefix from a todo string.
+// Supported prefixes: [x]/[X]/✓ (done), [~]/[>]/● (doing), [!]/▲ (blocked), [ ]/○ (todo).
+func ParsePlanEntry(raw string) (title string, status Status) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", StatusTodo
+	}
+	prefixes := []struct {
+		p      string
+		status Status
+	}{
+		{"[x] ", StatusDone},
+		{"[X] ", StatusDone},
+		{"✓ ", StatusDone},
+		{"[~] ", StatusDoing},
+		{"[>] ", StatusDoing},
+		{"● ", StatusDoing},
+		{"[!] ", StatusBlocked},
+		{"▲ ", StatusBlocked},
+		{"[ ] ", StatusTodo},
+		{"○ ", StatusTodo},
+	}
+	for _, item := range prefixes {
+		if strings.HasPrefix(s, item.p) {
+			rest := strings.TrimSpace(strings.TrimPrefix(s, item.p))
+			if rest != "" {
+				return rest, item.status
+			}
+		}
+	}
+	return s, StatusTodo
+}
+
+// FindGitRoot walks upward from dir to locate the nearest ancestor containing .git.
+func FindGitRoot(dir string) string {
+	cur, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return ""
+		}
+		cur = parent
+	}
+}
+
 func (st *State) LookupBinding(cwd string) (string, string, bool) {
 	if cwd == "" || len(st.Bindings) == 0 {
 		return "", "", false
@@ -303,7 +356,6 @@ func (st *State) ResolveTarget(explicit, envTarget, cwd string) (string, string,
 		if strings.Contains(explicit, "/") {
 			return "", "", fmt.Errorf("invalid target %q: expected profile/project", explicit)
 		}
-		// Single name: try active/bound profile first, or match existing project uniquely.
 		if bp, _, ok := st.LookupBinding(cwd); ok {
 			return bp, explicit, nil
 		}
@@ -434,36 +486,50 @@ func (st *State) RecordEvent(profileName, projectName string, todoID int, action
 	}
 }
 
-func (st *State) BindDir(dir, profileName, projectName string) error {
+// BindDir binds dir (or its enclosing git root, if inside a git repo) to profile/project.
+func (st *State) BindDir(dir, profileName, projectName string) (string, error) {
 	if _, _, err := st.EnsureProject(profileName, projectName); err != nil {
-		return err
+		return "", err
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return err
+		return "", err
+	}
+	bound := filepath.Clean(abs)
+	if gitRoot := FindGitRoot(bound); gitRoot != "" {
+		bound = gitRoot
 	}
 	if st.Bindings == nil {
 		st.Bindings = map[string]string{}
 	}
-	st.Bindings[filepath.Clean(abs)] = profileName + "/" + projectName
+	st.Bindings[bound] = profileName + "/" + projectName
 	st.RecordEvent(profileName, projectName, 0, "use")
-	return nil
+	return bound, nil
 }
 
-func (st *State) AddTodos(profileName, projectName string, titles []string, startFirst, replace bool) ([]Todo, error) {
+func (st *State) AddTodos(profileName, projectName string, rawTitles []string, startFirst, replace bool) ([]Todo, error) {
 	_, proj, err := st.EnsureProject(profileName, projectName)
 	if err != nil {
 		return nil, err
 	}
 
-	clean := make([]string, 0, len(titles))
-	for _, t := range titles {
-		t = strings.TrimSpace(t)
-		if t != "" {
-			clean = append(clean, t)
-		}
+	type parsedItem struct {
+		title  string
+		status Status
 	}
-	if len(clean) == 0 {
+	items := make([]parsedItem, 0, len(rawTitles))
+	batchHasDoing := false
+	for _, raw := range rawTitles {
+		title, status := ParsePlanEntry(raw)
+		if title == "" {
+			continue
+		}
+		if status == StatusDoing {
+			batchHasDoing = true
+		}
+		items = append(items, parsedItem{title: title, status: status})
+	}
+	if len(items) == 0 {
 		return nil, errors.New("at least one non-empty todo title is required")
 	}
 
@@ -472,40 +538,45 @@ func (st *State) AddTodos(profileName, projectName string, titles []string, star
 		proj.NextID = 1
 	}
 
-	hasDoing := false
-	for _, td := range proj.Todos {
-		if td.Status == StatusDoing {
-			hasDoing = true
-			break
+	hasDoing := batchHasDoing
+	if !hasDoing {
+		for _, td := range proj.Todos {
+			if td.Status == StatusDoing {
+				hasDoing = true
+				break
+			}
 		}
 	}
 
-	added := make([]Todo, 0, len(clean))
-	for i, title := range clean {
-		status := StatusTodo
-		if startFirst && i == 0 && !hasDoing {
+	added := make([]Todo, 0, len(items))
+	focusID := 0
+	for _, item := range items {
+		status := item.status
+		if startFirst && !hasDoing && status == StatusTodo {
 			status = StatusDoing
 			hasDoing = true
 		}
 		td := Todo{
 			ID:     proj.NextID,
-			Title:  title,
+			Title:  item.title,
 			Status: status,
 		}
 		proj.NextID++
 		proj.Todos = append(proj.Todos, td)
 		added = append(added, td)
+		if focusID == 0 && status == StatusDoing {
+			focusID = td.ID
+		}
 	}
 
 	action := "add"
 	if replace || len(added) > 1 {
 		action = "plan"
 	}
-	lastID := added[len(added)-1].ID
-	if startFirst {
-		lastID = added[0].ID
+	if focusID == 0 {
+		focusID = added[len(added)-1].ID
 	}
-	st.RecordEvent(profileName, projectName, lastID, action)
+	st.RecordEvent(profileName, projectName, focusID, action)
 	return added, nil
 }
 
@@ -514,7 +585,6 @@ func (st *State) SetStatus(profileName, projectName string, ids []int, status St
 	if proj == nil {
 		return nil, nil, fmt.Errorf("project %s/%s not found", profileName, projectName)
 	}
-
 	if len(ids) == 0 {
 		return nil, nil, errors.New("at least one todo id is required")
 	}
@@ -526,10 +596,12 @@ func (st *State) SetStatus(profileName, projectName string, ids []int, status St
 
 	var changed []Todo
 	found := make(map[int]bool, len(ids))
-
 	for i := range proj.Todos {
 		if idSet[proj.Todos[i].ID] {
 			proj.Todos[i].Status = status
+			if status != StatusBlocked {
+				proj.Todos[i].Reason = ""
+			}
 			changed = append(changed, proj.Todos[i])
 			found[proj.Todos[i].ID] = true
 		}
@@ -553,6 +625,7 @@ func (st *State) SetStatus(profileName, projectName string, ids []int, status St
 			for i := range proj.Todos {
 				if proj.Todos[i].Status == StatusTodo {
 					proj.Todos[i].Status = StatusDoing
+					proj.Todos[i].Reason = ""
 					cp := proj.Todos[i]
 					promoted = &cp
 					break
@@ -569,6 +642,41 @@ func (st *State) SetStatus(profileName, projectName string, ids []int, status St
 	return changed, promoted, nil
 }
 
+func (st *State) BlockTodos(profileName, projectName string, ids []int, reason string) ([]Todo, error) {
+	_, proj := st.FindProject(profileName, projectName)
+	if proj == nil {
+		return nil, fmt.Errorf("project %s/%s not found", profileName, projectName)
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("at least one todo id is required")
+	}
+
+	reason = strings.TrimSpace(reason)
+	idSet := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		idSet[id] = true
+	}
+
+	var changed []Todo
+	found := make(map[int]bool, len(ids))
+	for i := range proj.Todos {
+		if idSet[proj.Todos[i].ID] {
+			proj.Todos[i].Status = StatusBlocked
+			proj.Todos[i].Reason = reason
+			changed = append(changed, proj.Todos[i])
+			found[proj.Todos[i].ID] = true
+		}
+	}
+	for _, id := range ids {
+		if !found[id] {
+			return nil, fmt.Errorf("todo #%d not found in %s/%s", id, profileName, projectName)
+		}
+	}
+
+	st.RecordEvent(profileName, projectName, changed[len(changed)-1].ID, string(StatusBlocked))
+	return changed, nil
+}
+
 // AdvanceNext completes current doing item(s) (if any) and starts the next todo item.
 func (st *State) AdvanceNext(profileName, projectName string) (completed []Todo, started *Todo, err error) {
 	_, proj := st.FindProject(profileName, projectName)
@@ -579,6 +687,7 @@ func (st *State) AdvanceNext(profileName, projectName string) (completed []Todo,
 	for i := range proj.Todos {
 		if proj.Todos[i].Status == StatusDoing {
 			proj.Todos[i].Status = StatusDone
+			proj.Todos[i].Reason = ""
 			completed = append(completed, proj.Todos[i])
 		}
 	}
@@ -586,6 +695,7 @@ func (st *State) AdvanceNext(profileName, projectName string) (completed []Todo,
 	for i := range proj.Todos {
 		if proj.Todos[i].Status == StatusTodo {
 			proj.Todos[i].Status = StatusDoing
+			proj.Todos[i].Reason = ""
 			cp := proj.Todos[i]
 			started = &cp
 			break
@@ -764,11 +874,13 @@ func (st *State) bumpEvent(profileName, projectName string, todoID int, action s
 	}
 }
 
-func (p *Project) Counts() (doing, todo, done int) {
+func (p *Project) Counts() (doing, blocked, todo, done int) {
 	for _, td := range p.Todos {
 		switch td.Status {
 		case StatusDoing:
 			doing++
+		case StatusBlocked:
+			blocked++
 		case StatusDone:
 			done++
 		default:
@@ -778,13 +890,59 @@ func (p *Project) Counts() (doing, todo, done int) {
 	return
 }
 
-// FormatCompact returns a concise, token-efficient summary of a project for agent tool output.
+// FormatOneLine returns a single-line smart summary for token-efficient write command output.
+func (st *State) FormatOneLine(profileName, projectName string) string {
+	_, proj := st.FindProject(profileName, projectName)
+	if proj == nil {
+		return fmt.Sprintf("[%s/%s] (not found)\n", profileName, projectName)
+	}
+	_, _, _, done := proj.Counts()
+	total := len(proj.Todos)
+
+	parts := []string{fmt.Sprintf("[%s/%s] %d/%d done", profileName, projectName, done, total)}
+
+	var firstDoing, firstBlocked, firstTodo *Todo
+	for i := range proj.Todos {
+		td := &proj.Todos[i]
+		switch td.Status {
+		case StatusDoing:
+			if firstDoing == nil {
+				firstDoing = td
+			}
+		case StatusBlocked:
+			if firstBlocked == nil {
+				firstBlocked = td
+			}
+		case StatusTodo:
+			if firstTodo == nil {
+				firstTodo = td
+			}
+		}
+	}
+
+	if firstDoing != nil {
+		parts = append(parts, fmt.Sprintf("doing #%d %s", firstDoing.ID, firstDoing.Title))
+	}
+	if firstBlocked != nil {
+		seg := fmt.Sprintf("blocked #%d %s", firstBlocked.ID, firstBlocked.Title)
+		if firstBlocked.Reason != "" {
+			seg += " (" + firstBlocked.Reason + ")"
+		}
+		parts = append(parts, seg)
+	}
+	if firstTodo != nil {
+		parts = append(parts, fmt.Sprintf("next #%d %s", firstTodo.ID, firstTodo.Title))
+	}
+	return strings.Join(parts, " · ") + "\n"
+}
+
+// FormatCompact returns a concise multi-line snapshot of a project (used by status/ls/-v).
 func (st *State) FormatCompact(profileName, projectName string) string {
 	_, proj := st.FindProject(profileName, projectName)
 	if proj == nil {
 		return fmt.Sprintf("[%s/%s] (not found)\n", profileName, projectName)
 	}
-	_, _, done := proj.Counts()
+	_, _, _, done := proj.Counts()
 	total := len(proj.Todos)
 
 	var b strings.Builder
@@ -794,11 +952,13 @@ func (st *State) FormatCompact(profileName, projectName string) string {
 		return b.String()
 	}
 
-	var doingItems, todoItems, doneItems []Todo
+	var doingItems, blockedItems, todoItems, doneItems []Todo
 	for _, td := range proj.Todos {
 		switch td.Status {
 		case StatusDoing:
 			doingItems = append(doingItems, td)
+		case StatusBlocked:
+			blockedItems = append(blockedItems, td)
 		case StatusDone:
 			doneItems = append(doneItems, td)
 		default:
@@ -809,6 +969,13 @@ func (st *State) FormatCompact(profileName, projectName string) string {
 	for _, td := range doingItems {
 		fmt.Fprintf(&b, "● #%d %s\n", td.ID, td.Title)
 	}
+	for _, td := range blockedItems {
+		if td.Reason != "" {
+			fmt.Fprintf(&b, "▲ #%d %s (%s)\n", td.ID, td.Title, td.Reason)
+		} else {
+			fmt.Fprintf(&b, "▲ #%d %s\n", td.ID, td.Title)
+		}
+	}
 	for _, td := range todoItems {
 		fmt.Fprintf(&b, "○ #%d %s\n", td.ID, td.Title)
 	}
@@ -817,7 +984,6 @@ func (st *State) FormatCompact(profileName, projectName string) string {
 			fmt.Fprintf(&b, "✓ #%d %s\n", td.ID, td.Title)
 		}
 	} else {
-		// Show the 3 most recently numbered done items plus a summary count.
 		sort.Slice(doneItems, func(i, j int) bool { return doneItems[i].ID < doneItems[j].ID })
 		for _, td := range doneItems[len(doneItems)-3:] {
 			fmt.Fprintf(&b, "✓ #%d %s\n", td.ID, td.Title)

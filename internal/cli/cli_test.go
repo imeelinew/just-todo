@@ -24,32 +24,43 @@ func TestCLIFlow(t *testing.T) {
 		return out.String()
 	}
 
-	// Plan with flags AFTER positional args (flexible arg parsing)
-	out := run("plan", "personal/just-todo", "Build store", "Build CLI", "Build TUI", "--start")
-	if !strings.Contains(out, "● #1 Build store") || !strings.Contains(out, "○ #2 Build CLI") {
+	// Mixed-state plan prints 1-line summary by default
+	out := run("plan", "personal/just-todo", "[x] Build store", "[~] Build CLI", "Build TUI")
+	if strings.Count(strings.TrimSpace(out), "\n") != 0 {
+		t.Fatalf("expected 1-line write output, got:\n%s", out)
+	}
+	if !strings.Contains(out, "1/3 done") || !strings.Contains(out, "doing #2 Build CLI") || !strings.Contains(out, "next #3 Build TUI") {
 		t.Fatalf("unexpected plan output:\n%s", out)
 	}
 
-	// Next advances #1 -> done, #2 -> doing
+	// Block with optional reason
+	out = run("block", "3", "等待设计确认")
+	if !strings.Contains(out, "blocked #3 Build TUI (等待设计确认)") {
+		t.Fatalf("unexpected block output:\n%s", out)
+	}
+
+	// Verbose flag prints full snapshot
+	out = run("add", "Write docs", "-v")
+	if !strings.Contains(out, "▲ #3 Build TUI (等待设计确认)") || !strings.Contains(out, "○ #4 Write docs") {
+		t.Fatalf("unexpected verbose add output:\n%s", out)
+	}
+
+	// Next advances #2 -> done, #4 -> doing (#3 stays blocked!)
 	out = run("next")
-	if !strings.Contains(out, "✓ #1 Build store") || !strings.Contains(out, "● #2 Build CLI") {
+	if !strings.Contains(out, "2/4 done") || !strings.Contains(out, "doing #4 Write docs") || !strings.Contains(out, "blocked #3") {
 		t.Fatalf("unexpected next output:\n%s", out)
 	}
 
-	// Done with --next flag after ID
-	out = run("done", "2", "--next")
-	if !strings.Contains(out, "● #3 Build TUI") || !strings.Contains(out, "2/3 done") {
-		t.Fatalf("unexpected done --next output:\n%s", out)
+	// Unblocking #3 clears reason
+	out = run("doing", "3", "-v")
+	if strings.Contains(out, "等待设计确认") || !strings.Contains(out, "● #3 Build TUI") {
+		t.Fatalf("expected reason cleared on doing, got:\n%s", out)
 	}
 
-	// Add new task and rename it
-	out = run("add", "Write docs")
-	if !strings.Contains(out, "○ #4 Write docs") {
-		t.Fatalf("unexpected add output:\n%s", out)
-	}
-	out = run("rename", "4", "Write README")
-	if !strings.Contains(out, "○ #4 Write README") {
-		t.Fatalf("unexpected rename output:\n%s", out)
+	// Status shows full list
+	out = run("status")
+	if !strings.Contains(out, "[personal/just-todo] 2/4 done") {
+		t.Fatalf("unexpected status output:\n%s", out)
 	}
 
 	// List all

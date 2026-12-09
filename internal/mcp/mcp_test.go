@@ -19,8 +19,9 @@ func TestMCPStdioRoundTrip(t *testing.T) {
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"jt_plan","arguments":{"target":"work/demo","titles":["One","Two"],"start_first":true}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"jt_update","arguments":{"action":"next"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"jt_plan","arguments":{"target":"work/demo","titles":["[~] One","Two"],"start_first":true}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"jt_update","arguments":{"action":"block","ids":[2],"reason":"waiting for approval"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"jt_update","arguments":{"action":"next"}}}`,
 	}, "\n") + "\n"
 
 	var out bytes.Buffer
@@ -29,22 +30,22 @@ func TestMCPStdioRoundTrip(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("expected 4 responses (notification skipped), got %d:\n%s", len(lines), out.String())
+	if len(lines) != 5 {
+		t.Fatalf("expected 5 responses (notification skipped), got %d:\n%s", len(lines), out.String())
 	}
 
-	var resp4 struct {
+	var resp5 struct {
 		Result struct {
 			Content []struct {
 				Text string `json:"text"`
 			} `json:"content"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal([]byte(lines[3]), &resp4); err != nil {
-		t.Fatalf("unmarshal resp4: %v", err)
+	if err := json.Unmarshal([]byte(lines[4]), &resp5); err != nil {
+		t.Fatalf("unmarshal resp5: %v", err)
 	}
-	text := resp4.Result.Content[0].Text
-	if !strings.Contains(text, "✓ #1 One") || !strings.Contains(text, "● #2 Two") {
+	text := resp5.Result.Content[0].Text
+	if !strings.Contains(text, "1/2 done") || !strings.Contains(text, "blocked #2 Two (waiting for approval)") {
 		t.Fatalf("unexpected MCP update result:\n%s", text)
 	}
 }
