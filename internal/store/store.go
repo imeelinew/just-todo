@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const CurrentVersion = 1
+const CurrentVersion = 2
 
 type Status string
 
@@ -30,19 +30,39 @@ type Todo struct {
 	Reason string `json:"reason,omitempty"` // ephemeral blocker reason; cleared on unblocking
 }
 
-type Project struct {
+type Track struct {
 	Name      string `json:"name"`
 	NextID    int    `json:"next_id"`
 	UpdatedAt int64  `json:"updated_at"`
 	Todos     []Todo `json:"todos"`
 }
 
-type Profile struct {
-	Name     string    `json:"name"`
-	Projects []Project `json:"projects"`
+type Project struct {
+	Name        string  `json:"name"`
+	ActiveTrack string  `json:"active_track,omitempty"`
+	Tracks      []Track `json:"tracks"`
 }
 
 type Event struct {
+	Seq     int64  `json:"seq"`
+	Project string `json:"project"`
+	Track   string `json:"track"`
+	TodoID  int    `json:"todo_id,omitempty"`
+	Action  string `json:"action"`
+	At      int64  `json:"at"`
+}
+
+type State struct {
+	Version       int               `json:"version"`
+	ActiveProject string            `json:"active_project,omitempty"`
+	ActiveTrack   string            `json:"active_track,omitempty"`
+	Bindings      map[string]string `json:"bindings,omitempty"` // absDir -> "project" or "project/track"
+	Projects      []Project         `json:"projects"`
+	LastEvent     *Event            `json:"last_event,omitempty"`
+}
+
+// v1 legacy types for transparent auto-migration from Profile -> Project -> Todos.
+type v1Event struct {
 	Seq     int64  `json:"seq"`
 	Profile string `json:"profile"`
 	Project string `json:"project"`
@@ -51,13 +71,18 @@ type Event struct {
 	At      int64  `json:"at"`
 }
 
-type State struct {
+type v1Profile struct {
+	Name     string  `json:"name"`
+	Projects []Track `json:"projects"`
+}
+
+type v1State struct {
 	Version       int               `json:"version"`
 	ActiveProfile string            `json:"active_profile,omitempty"`
 	ActiveProject string            `json:"active_project,omitempty"`
 	Bindings      map[string]string `json:"bindings,omitempty"`
-	Profiles      []Profile         `json:"profiles"`
-	LastEvent     *Event            `json:"last_event,omitempty"`
+	Profiles      []v1Profile       `json:"profiles"`
+	LastEvent     *v1Event          `json:"last_event,omitempty"`
 }
 
 type Store struct {
@@ -96,7 +121,7 @@ func NewEmptyState() *State {
 	return &State{
 		Version:  CurrentVersion,
 		Bindings: map[string]string{},
-		Profiles: []Profile{},
+		Projects: []Project{},
 	}
 }
 
@@ -131,6 +156,49 @@ func unlock(f *os.File) {
 	_ = f.Close()
 }
 
+func migrateV1(raw []byte) (*State, error) {
+	var old v1State
+	if err := json.Unmarshal(raw, &old); err != nil {
+		return nil, err
+	}
+	st := &State{
+		Version:       CurrentVersion,
+		ActiveProject: old.ActiveProfile,
+		ActiveTrack:   old.ActiveProject,
+		Bindings:      old.Bindings,
+		Projects:      make([]Project, 0, len(old.Profiles)),
+	}
+	for _, prof := range old.Profiles {
+		proj := Project{
+			Name:   prof.Name,
+			Tracks: prof.Projects,
+		}
+		// Pick the most recently updated track as the project's ActiveTrack.
+		var latestAt int64 = -1
+		for _, tr := range proj.Tracks {
+			if tr.UpdatedAt >= latestAt {
+				latestAt = tr.UpdatedAt
+				proj.ActiveTrack = tr.Name
+			}
+		}
+		if prof.Name == old.ActiveProfile && old.ActiveProject != "" {
+			proj.ActiveTrack = old.ActiveProject
+		}
+		st.Projects = append(st.Projects, proj)
+	}
+	if old.LastEvent != nil {
+		st.LastEvent = &Event{
+			Seq:     old.LastEvent.Seq,
+			Project: old.LastEvent.Profile,
+			Track:   old.LastEvent.Project,
+			TodoID:  old.LastEvent.TodoID,
+			Action:  old.LastEvent.Action,
+			At:      old.LastEvent.At,
+		}
+	}
+	return st, nil
+}
+
 func (s *Store) readUnlocked() (*State, error) {
 	data, err := os.ReadFile(s.StatePath)
 	if err != nil {
@@ -142,39 +210,59 @@ func (s *Store) readUnlocked() (*State, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return NewEmptyState(), nil
 	}
-	var st State
-	if err := json.Unmarshal(data, &st); err != nil {
+
+	var probe struct {
+		Version  int             `json:"version"`
+		Profiles json.RawMessage `json:"profiles"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
 		return nil, fmt.Errorf("parse state json: %w", err)
 	}
-	if st.Version == 0 {
-		st.Version = CurrentVersion
+
+	var st *State
+	if probe.Version < 2 && len(probe.Profiles) > 0 {
+		st, err = migrateV1(data)
+		if err != nil {
+			return nil, fmt.Errorf("migrate v1 state: %w", err)
+		}
+	} else {
+		var parsed State
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			return nil, fmt.Errorf("parse state json: %w", err)
+		}
+		st = &parsed
 	}
+
+	st.Version = CurrentVersion
 	if st.Bindings == nil {
 		st.Bindings = map[string]string{}
 	}
-	if st.Profiles == nil {
-		st.Profiles = []Profile{}
+	if st.Projects == nil {
+		st.Projects = []Project{}
 	}
-	for i := range st.Profiles {
-		if st.Profiles[i].Projects == nil {
-			st.Profiles[i].Projects = []Project{}
+	for i := range st.Projects {
+		if st.Projects[i].Tracks == nil {
+			st.Projects[i].Tracks = []Track{}
 		}
-		for j := range st.Profiles[i].Projects {
-			if st.Profiles[i].Projects[j].Todos == nil {
-				st.Profiles[i].Projects[j].Todos = []Todo{}
+		for j := range st.Projects[i].Tracks {
+			if st.Projects[i].Tracks[j].Todos == nil {
+				st.Projects[i].Tracks[j].Todos = []Todo{}
 			}
-			if st.Profiles[i].Projects[j].NextID <= 0 {
+			if st.Projects[i].Tracks[j].NextID <= 0 {
 				maxID := 0
-				for _, td := range st.Profiles[i].Projects[j].Todos {
+				for _, td := range st.Projects[i].Tracks[j].Todos {
 					if td.ID > maxID {
 						maxID = td.ID
 					}
 				}
-				st.Profiles[i].Projects[j].NextID = maxID + 1
+				st.Projects[i].Tracks[j].NextID = maxID + 1
 			}
 		}
+		if st.Projects[i].ActiveTrack == "" && len(st.Projects[i].Tracks) > 0 {
+			st.Projects[i].ActiveTrack = st.Projects[i].Tracks[len(st.Projects[i].Tracks)-1].Name
+		}
 	}
-	return &st, nil
+	return st, nil
 }
 
 func (s *Store) writeUnlocked(st *State) error {
@@ -258,7 +346,7 @@ func NormalizeName(raw string) (string, error) {
 	return name, nil
 }
 
-func ParseTargetPair(raw string) (string, string, bool) {
+func ParseTargetPair(raw string) (project, track string, ok bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", "", false
@@ -268,11 +356,11 @@ func ParseTargetPair(raw string) (string, string, bool) {
 		return "", "", false
 	}
 	p := strings.TrimSpace(parts[0])
-	pr := strings.TrimSpace(parts[1])
-	if p == "" || pr == "" || strings.Contains(pr, "/") {
+	tr := strings.TrimSpace(parts[1])
+	if p == "" || tr == "" || strings.Contains(tr, "/") {
 		return "", "", false
 	}
-	return p, pr, true
+	return p, tr, true
 }
 
 // ParsePlanEntry extracts an optional status prefix from a todo string.
@@ -326,7 +414,9 @@ func FindGitRoot(dir string) string {
 	}
 }
 
-func (st *State) LookupBinding(cwd string) (string, string, bool) {
+// LookupBinding returns the bound project (and optional pinned track, if legacy "project/track" format)
+// for the longest matching ancestor directory of cwd.
+func (st *State) LookupBinding(cwd string) (project, track string, ok bool) {
 	if cwd == "" || len(st.Bindings) == 0 {
 		return "", "", false
 	}
@@ -338,35 +428,64 @@ func (st *State) LookupBinding(cwd string) (string, string, bool) {
 		if cleanCwd == cleanDir || strings.HasPrefix(cleanCwd, cleanDir+string(os.PathSeparator)) {
 			if len(cleanDir) > bestLen {
 				bestLen = len(cleanDir)
-				bestTarget = target
+				bestTarget = strings.TrimSpace(target)
 			}
 		}
 	}
 	if bestTarget == "" {
 		return "", "", false
 	}
-	return ParseTargetPair(bestTarget)
+	if p, tr, isPair := ParseTargetPair(bestTarget); isPair {
+		return p, tr, true
+	}
+	if !strings.Contains(bestTarget, "/") {
+		return bestTarget, "", true
+	}
+	return "", "", false
 }
 
-func (st *State) ResolveTarget(explicit, envTarget, cwd string) (string, string, error) {
+// DefaultTrackForProject returns the project's active track (or latest track if unset).
+func (st *State) DefaultTrackForProject(projectName string) string {
+	proj := st.FindProject(projectName)
+	if proj == nil || len(proj.Tracks) == 0 {
+		return ""
+	}
+	if proj.ActiveTrack != "" {
+		for _, tr := range proj.Tracks {
+			if tr.Name == proj.ActiveTrack {
+				return proj.ActiveTrack
+			}
+		}
+	}
+	best := proj.Tracks[0]
+	for _, tr := range proj.Tracks[1:] {
+		if tr.UpdatedAt >= best.UpdatedAt {
+			best = tr
+		}
+	}
+	return best.Name
+}
+
+func (st *State) ResolveTarget(explicit, envTarget, cwd string) (project, track string, err error) {
 	if explicit = strings.TrimSpace(explicit); explicit != "" {
-		if p, pr, ok := ParseTargetPair(explicit); ok {
-			return p, pr, nil
+		if p, tr, ok := ParseTargetPair(explicit); ok {
+			return p, tr, nil
 		}
 		if strings.Contains(explicit, "/") {
-			return "", "", fmt.Errorf("invalid target %q: expected profile/project", explicit)
+			return "", "", fmt.Errorf("invalid target %q: expected project/track", explicit)
 		}
+		// Single name: treat as track under bound or active project, or unique existing track.
 		if bp, _, ok := st.LookupBinding(cwd); ok {
 			return bp, explicit, nil
 		}
-		if st.ActiveProfile != "" {
-			return st.ActiveProfile, explicit, nil
+		if st.ActiveProject != "" {
+			return st.ActiveProject, explicit, nil
 		}
 		var matches []string
-		for _, prof := range st.Profiles {
-			for _, proj := range prof.Projects {
-				if proj.Name == explicit {
-					matches = append(matches, prof.Name)
+		for _, proj := range st.Projects {
+			for _, tr := range proj.Tracks {
+				if tr.Name == explicit {
+					matches = append(matches, proj.Name)
 				}
 			}
 		}
@@ -377,119 +496,134 @@ func (st *State) ResolveTarget(explicit, envTarget, cwd string) (string, string,
 	}
 
 	if envTarget = strings.TrimSpace(envTarget); envTarget != "" {
-		if p, pr, ok := ParseTargetPair(envTarget); ok {
-			return p, pr, nil
+		if p, tr, ok := ParseTargetPair(envTarget); ok {
+			return p, tr, nil
 		}
-		return "", "", fmt.Errorf("invalid PACE_PROJECT %q: expected profile/project", envTarget)
+		if !strings.Contains(envTarget, "/") {
+			if tr := st.DefaultTrackForProject(envTarget); tr != "" {
+				return envTarget, tr, nil
+			}
+		}
+		return "", "", fmt.Errorf("invalid PACE_TRACK %q: expected project/track", envTarget)
 	}
 
-	if p, pr, ok := st.LookupBinding(cwd); ok {
-		return p, pr, nil
+	if bp, btr, ok := st.LookupBinding(cwd); ok {
+		if btr != "" {
+			return bp, btr, nil
+		}
+		if tr := st.DefaultTrackForProject(bp); tr != "" {
+			return bp, tr, nil
+		}
 	}
 
-	if st.ActiveProfile != "" && st.ActiveProject != "" {
-		return st.ActiveProfile, st.ActiveProject, nil
+	if st.ActiveProject != "" && st.ActiveTrack != "" {
+		return st.ActiveProject, st.ActiveTrack, nil
 	}
 
-	return "", "", errors.New("no active project; specify <profile>/<project> (e.g. pace plan work/app \"First task\") or run pace use <profile>/<project>")
+	return "", "", errors.New("no active track; specify <project>/<track> (e.g. pace plan kit/v1 \"First step\") or run pace use <project>/<track>")
 }
 
-func (st *State) FindProfile(name string) *Profile {
-	for i := range st.Profiles {
-		if st.Profiles[i].Name == name {
-			return &st.Profiles[i]
+func (st *State) FindProject(name string) *Project {
+	for i := range st.Projects {
+		if st.Projects[i].Name == name {
+			return &st.Projects[i]
 		}
 	}
 	return nil
 }
 
-func (st *State) FindProject(profileName, projectName string) (*Profile, *Project) {
-	prof := st.FindProfile(profileName)
-	if prof == nil {
+func (st *State) FindTrack(projectName, trackName string) (*Project, *Track) {
+	proj := st.FindProject(projectName)
+	if proj == nil {
 		return nil, nil
 	}
-	for i := range prof.Projects {
-		if prof.Projects[i].Name == projectName {
-			return prof, &prof.Projects[i]
+	for i := range proj.Tracks {
+		if proj.Tracks[i].Name == trackName {
+			return proj, &proj.Tracks[i]
 		}
 	}
-	return prof, nil
+	return proj, nil
 }
 
-func (st *State) EnsureProject(profileName, projectName string) (*Profile, *Project, error) {
-	pName, err := NormalizeName(profileName)
-	if err != nil {
-		return nil, nil, fmt.Errorf("profile: %w", err)
-	}
-	prName, err := NormalizeName(projectName)
+func (st *State) EnsureTrack(projectName, trackName string) (*Project, *Track, error) {
+	pName, err := NormalizeName(projectName)
 	if err != nil {
 		return nil, nil, fmt.Errorf("project: %w", err)
 	}
-
-	profIdx := -1
-	for i := range st.Profiles {
-		if st.Profiles[i].Name == pName {
-			profIdx = i
-			break
-		}
-	}
-	if profIdx == -1 {
-		st.Profiles = append(st.Profiles, Profile{
-			Name:     pName,
-			Projects: []Project{},
-		})
-		profIdx = len(st.Profiles) - 1
+	tName, err := NormalizeName(trackName)
+	if err != nil {
+		return nil, nil, fmt.Errorf("track: %w", err)
 	}
 
-	prof := &st.Profiles[profIdx]
 	projIdx := -1
-	for i := range prof.Projects {
-		if prof.Projects[i].Name == prName {
+	for i := range st.Projects {
+		if st.Projects[i].Name == pName {
 			projIdx = i
 			break
 		}
 	}
 	if projIdx == -1 {
-		prof.Projects = append(prof.Projects, Project{
-			Name:      prName,
+		st.Projects = append(st.Projects, Project{
+			Name:   pName,
+			Tracks: []Track{},
+		})
+		projIdx = len(st.Projects) - 1
+	}
+
+	proj := &st.Projects[projIdx]
+	trIdx := -1
+	for i := range proj.Tracks {
+		if proj.Tracks[i].Name == tName {
+			trIdx = i
+			break
+		}
+	}
+	if trIdx == -1 {
+		proj.Tracks = append(proj.Tracks, Track{
+			Name:      tName,
 			NextID:    1,
 			UpdatedAt: nowMillis(),
 			Todos:     []Todo{},
 		})
-		projIdx = len(prof.Projects) - 1
+		trIdx = len(proj.Tracks) - 1
 	}
-	proj := &prof.Projects[projIdx]
-	if proj.NextID <= 0 {
-		proj.NextID = 1
+	tr := &proj.Tracks[trIdx]
+	if tr.NextID <= 0 {
+		tr.NextID = 1
 	}
-	return prof, proj, nil
+	return proj, tr, nil
 }
 
-func (st *State) RecordEvent(profileName, projectName string, todoID int, action string) {
+func (st *State) RecordEvent(projectName, trackName string, todoID int, action string) {
 	var seq int64 = 1
 	if st.LastEvent != nil {
 		seq = st.LastEvent.Seq + 1
 	}
 	now := nowMillis()
-	st.ActiveProfile = profileName
 	st.ActiveProject = projectName
-	if _, proj := st.FindProject(profileName, projectName); proj != nil {
-		proj.UpdatedAt = now
+	st.ActiveTrack = trackName
+	if proj, tr := st.FindTrack(projectName, trackName); proj != nil && tr != nil {
+		proj.ActiveTrack = trackName
+		tr.UpdatedAt = now
 	}
 	st.LastEvent = &Event{
 		Seq:     seq,
-		Profile: profileName,
 		Project: projectName,
+		Track:   trackName,
 		TodoID:  todoID,
 		Action:  action,
 		At:      now,
 	}
 }
 
-// BindDir binds dir (or its enclosing git root, if inside a git repo) to profile/project.
-func (st *State) BindDir(dir, profileName, projectName string) (string, error) {
-	if _, _, err := st.EnsureProject(profileName, projectName); err != nil {
-		return "", err
+// BindDir binds dir (or its enclosing git root, if inside a git repo) to projectName.
+// Binding at the project level lets the repo's TUI follow new tracks created in the same project
+// while staying isolated from other repositories.
+func (st *State) BindDir(dir, projectName, trackName string) (string, error) {
+	if trackName != "" {
+		if _, _, err := st.EnsureTrack(projectName, trackName); err != nil {
+			return "", err
+		}
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -502,13 +636,15 @@ func (st *State) BindDir(dir, profileName, projectName string) (string, error) {
 	if st.Bindings == nil {
 		st.Bindings = map[string]string{}
 	}
-	st.Bindings[bound] = profileName + "/" + projectName
-	st.RecordEvent(profileName, projectName, 0, "use")
+	st.Bindings[bound] = projectName
+	if trackName != "" {
+		st.RecordEvent(projectName, trackName, 0, "use")
+	}
 	return bound, nil
 }
 
-func (st *State) AddTodos(profileName, projectName string, rawTitles []string, startFirst, replace bool) ([]Todo, error) {
-	_, proj, err := st.EnsureProject(profileName, projectName)
+func (st *State) AddTodos(projectName, trackName string, rawTitles []string, startFirst, replace bool) ([]Todo, error) {
+	_, tr, err := st.EnsureTrack(projectName, trackName)
 	if err != nil {
 		return nil, err
 	}
@@ -534,13 +670,13 @@ func (st *State) AddTodos(profileName, projectName string, rawTitles []string, s
 	}
 
 	if replace {
-		proj.Todos = []Todo{}
-		proj.NextID = 1
+		tr.Todos = []Todo{}
+		tr.NextID = 1
 	}
 
 	hasDoing := batchHasDoing
 	if !hasDoing {
-		for _, td := range proj.Todos {
+		for _, td := range tr.Todos {
 			if td.Status == StatusDoing {
 				hasDoing = true
 				break
@@ -557,12 +693,12 @@ func (st *State) AddTodos(profileName, projectName string, rawTitles []string, s
 			hasDoing = true
 		}
 		td := Todo{
-			ID:     proj.NextID,
+			ID:     tr.NextID,
 			Title:  item.title,
 			Status: status,
 		}
-		proj.NextID++
-		proj.Todos = append(proj.Todos, td)
+		tr.NextID++
+		tr.Todos = append(tr.Todos, td)
 		added = append(added, td)
 		if focusID == 0 && status == StatusDoing {
 			focusID = td.ID
@@ -576,14 +712,14 @@ func (st *State) AddTodos(profileName, projectName string, rawTitles []string, s
 	if focusID == 0 {
 		focusID = added[len(added)-1].ID
 	}
-	st.RecordEvent(profileName, projectName, focusID, action)
+	st.RecordEvent(projectName, trackName, focusID, action)
 	return added, nil
 }
 
-func (st *State) SetStatus(profileName, projectName string, ids []int, status Status, advanceNext bool) ([]Todo, *Todo, error) {
-	_, proj := st.FindProject(profileName, projectName)
-	if proj == nil {
-		return nil, nil, fmt.Errorf("project %s/%s not found", profileName, projectName)
+func (st *State) SetStatus(projectName, trackName string, ids []int, status Status, advanceNext bool) ([]Todo, *Todo, error) {
+	_, tr := st.FindTrack(projectName, trackName)
+	if tr == nil {
+		return nil, nil, fmt.Errorf("track %s/%s not found", projectName, trackName)
 	}
 	if len(ids) == 0 {
 		return nil, nil, errors.New("at least one todo id is required")
@@ -596,37 +732,37 @@ func (st *State) SetStatus(profileName, projectName string, ids []int, status St
 
 	var changed []Todo
 	found := make(map[int]bool, len(ids))
-	for i := range proj.Todos {
-		if idSet[proj.Todos[i].ID] {
-			proj.Todos[i].Status = status
+	for i := range tr.Todos {
+		if idSet[tr.Todos[i].ID] {
+			tr.Todos[i].Status = status
 			if status != StatusBlocked {
-				proj.Todos[i].Reason = ""
+				tr.Todos[i].Reason = ""
 			}
-			changed = append(changed, proj.Todos[i])
-			found[proj.Todos[i].ID] = true
+			changed = append(changed, tr.Todos[i])
+			found[tr.Todos[i].ID] = true
 		}
 	}
 	for _, id := range ids {
 		if !found[id] {
-			return nil, nil, fmt.Errorf("todo #%d not found in %s/%s", id, profileName, projectName)
+			return nil, nil, fmt.Errorf("todo #%d not found in %s/%s", id, projectName, trackName)
 		}
 	}
 
 	var promoted *Todo
 	if status == StatusDone && advanceNext {
 		hasDoing := false
-		for _, td := range proj.Todos {
+		for _, td := range tr.Todos {
 			if td.Status == StatusDoing {
 				hasDoing = true
 				break
 			}
 		}
 		if !hasDoing {
-			for i := range proj.Todos {
-				if proj.Todos[i].Status == StatusTodo {
-					proj.Todos[i].Status = StatusDoing
-					proj.Todos[i].Reason = ""
-					cp := proj.Todos[i]
+			for i := range tr.Todos {
+				if tr.Todos[i].Status == StatusTodo {
+					tr.Todos[i].Status = StatusDoing
+					tr.Todos[i].Reason = ""
+					cp := tr.Todos[i]
 					promoted = &cp
 					break
 				}
@@ -638,14 +774,14 @@ func (st *State) SetStatus(profileName, projectName string, ids []int, status St
 	if promoted != nil {
 		eventID = promoted.ID
 	}
-	st.RecordEvent(profileName, projectName, eventID, string(status))
+	st.RecordEvent(projectName, trackName, eventID, string(status))
 	return changed, promoted, nil
 }
 
-func (st *State) BlockTodos(profileName, projectName string, ids []int, reason string) ([]Todo, error) {
-	_, proj := st.FindProject(profileName, projectName)
-	if proj == nil {
-		return nil, fmt.Errorf("project %s/%s not found", profileName, projectName)
+func (st *State) BlockTodos(projectName, trackName string, ids []int, reason string) ([]Todo, error) {
+	_, tr := st.FindTrack(projectName, trackName)
+	if tr == nil {
+		return nil, fmt.Errorf("track %s/%s not found", projectName, trackName)
 	}
 	if len(ids) == 0 {
 		return nil, errors.New("at least one todo id is required")
@@ -659,44 +795,44 @@ func (st *State) BlockTodos(profileName, projectName string, ids []int, reason s
 
 	var changed []Todo
 	found := make(map[int]bool, len(ids))
-	for i := range proj.Todos {
-		if idSet[proj.Todos[i].ID] {
-			proj.Todos[i].Status = StatusBlocked
-			proj.Todos[i].Reason = reason
-			changed = append(changed, proj.Todos[i])
-			found[proj.Todos[i].ID] = true
+	for i := range tr.Todos {
+		if idSet[tr.Todos[i].ID] {
+			tr.Todos[i].Status = StatusBlocked
+			tr.Todos[i].Reason = reason
+			changed = append(changed, tr.Todos[i])
+			found[tr.Todos[i].ID] = true
 		}
 	}
 	for _, id := range ids {
 		if !found[id] {
-			return nil, fmt.Errorf("todo #%d not found in %s/%s", id, profileName, projectName)
+			return nil, fmt.Errorf("todo #%d not found in %s/%s", id, projectName, trackName)
 		}
 	}
 
-	st.RecordEvent(profileName, projectName, changed[len(changed)-1].ID, string(StatusBlocked))
+	st.RecordEvent(projectName, trackName, changed[len(changed)-1].ID, string(StatusBlocked))
 	return changed, nil
 }
 
 // AdvanceNext completes current doing item(s) (if any) and starts the next todo item.
-func (st *State) AdvanceNext(profileName, projectName string) (completed []Todo, started *Todo, err error) {
-	_, proj := st.FindProject(profileName, projectName)
-	if proj == nil {
-		return nil, nil, fmt.Errorf("project %s/%s not found", profileName, projectName)
+func (st *State) AdvanceNext(projectName, trackName string) (completed []Todo, started *Todo, err error) {
+	_, tr := st.FindTrack(projectName, trackName)
+	if tr == nil {
+		return nil, nil, fmt.Errorf("track %s/%s not found", projectName, trackName)
 	}
 
-	for i := range proj.Todos {
-		if proj.Todos[i].Status == StatusDoing {
-			proj.Todos[i].Status = StatusDone
-			proj.Todos[i].Reason = ""
-			completed = append(completed, proj.Todos[i])
+	for i := range tr.Todos {
+		if tr.Todos[i].Status == StatusDoing {
+			tr.Todos[i].Status = StatusDone
+			tr.Todos[i].Reason = ""
+			completed = append(completed, tr.Todos[i])
 		}
 	}
 
-	for i := range proj.Todos {
-		if proj.Todos[i].Status == StatusTodo {
-			proj.Todos[i].Status = StatusDoing
-			proj.Todos[i].Reason = ""
-			cp := proj.Todos[i]
+	for i := range tr.Todos {
+		if tr.Todos[i].Status == StatusTodo {
+			tr.Todos[i].Status = StatusDoing
+			tr.Todos[i].Reason = ""
+			cp := tr.Todos[i]
 			started = &cp
 			break
 		}
@@ -714,42 +850,42 @@ func (st *State) AdvanceNext(profileName, projectName string) (completed []Todo,
 	} else if len(completed) > 0 {
 		eventID = completed[len(completed)-1].ID
 	}
-	st.RecordEvent(profileName, projectName, eventID, action)
+	st.RecordEvent(projectName, trackName, eventID, action)
 	return completed, started, nil
 }
 
-func (st *State) RenameTodo(profileName, projectName string, id int, newTitle string) (*Todo, error) {
-	_, proj := st.FindProject(profileName, projectName)
-	if proj == nil {
-		return nil, fmt.Errorf("project %s/%s not found", profileName, projectName)
+func (st *State) RenameTodo(projectName, trackName string, id int, newTitle string) (*Todo, error) {
+	_, tr := st.FindTrack(projectName, trackName)
+	if tr == nil {
+		return nil, fmt.Errorf("track %s/%s not found", projectName, trackName)
 	}
 	newTitle = strings.TrimSpace(newTitle)
 	if newTitle == "" {
 		return nil, errors.New("title cannot be empty")
 	}
-	for i := range proj.Todos {
-		if proj.Todos[i].ID == id {
-			proj.Todos[i].Title = newTitle
-			cp := proj.Todos[i]
-			st.RecordEvent(profileName, projectName, id, "rename")
+	for i := range tr.Todos {
+		if tr.Todos[i].ID == id {
+			tr.Todos[i].Title = newTitle
+			cp := tr.Todos[i]
+			st.RecordEvent(projectName, trackName, id, "rename")
 			return &cp, nil
 		}
 	}
-	return nil, fmt.Errorf("todo #%d not found in %s/%s", id, profileName, projectName)
+	return nil, fmt.Errorf("todo #%d not found in %s/%s", id, projectName, trackName)
 }
 
-func (st *State) RemoveTodos(profileName, projectName string, ids []int) (int, error) {
-	_, proj := st.FindProject(profileName, projectName)
-	if proj == nil {
-		return 0, fmt.Errorf("project %s/%s not found", profileName, projectName)
+func (st *State) RemoveTodos(projectName, trackName string, ids []int) (int, error) {
+	_, tr := st.FindTrack(projectName, trackName)
+	if tr == nil {
+		return 0, fmt.Errorf("track %s/%s not found", projectName, trackName)
 	}
 	idSet := make(map[int]bool, len(ids))
 	for _, id := range ids {
 		idSet[id] = true
 	}
-	kept := make([]Todo, 0, len(proj.Todos))
+	kept := make([]Todo, 0, len(tr.Todos))
 	removed := 0
-	for _, td := range proj.Todos {
+	for _, td := range tr.Todos {
 		if idSet[td.ID] {
 			removed++
 			continue
@@ -757,125 +893,132 @@ func (st *State) RemoveTodos(profileName, projectName string, ids []int) (int, e
 		kept = append(kept, td)
 	}
 	if removed == 0 {
-		return 0, fmt.Errorf("no matching todos found in %s/%s", profileName, projectName)
+		return 0, fmt.Errorf("no matching todos found in %s/%s", projectName, trackName)
 	}
-	proj.Todos = kept
-	st.RecordEvent(profileName, projectName, 0, "rm")
+	tr.Todos = kept
+	st.RecordEvent(projectName, trackName, 0, "rm")
 	return removed, nil
 }
 
-func (st *State) ClearTodos(profileName, projectName string, doneOnly bool) (int, error) {
-	_, proj := st.FindProject(profileName, projectName)
-	if proj == nil {
-		return 0, fmt.Errorf("project %s/%s not found", profileName, projectName)
+func (st *State) ClearTodos(projectName, trackName string, doneOnly bool) (int, error) {
+	_, tr := st.FindTrack(projectName, trackName)
+	if tr == nil {
+		return 0, fmt.Errorf("track %s/%s not found", projectName, trackName)
 	}
 	if !doneOnly {
-		count := len(proj.Todos)
-		proj.Todos = []Todo{}
-		proj.NextID = 1
-		st.RecordEvent(profileName, projectName, 0, "clear")
+		count := len(tr.Todos)
+		tr.Todos = []Todo{}
+		tr.NextID = 1
+		st.RecordEvent(projectName, trackName, 0, "clear")
 		return count, nil
 	}
-	kept := make([]Todo, 0, len(proj.Todos))
+	kept := make([]Todo, 0, len(tr.Todos))
 	removed := 0
-	for _, td := range proj.Todos {
+	for _, td := range tr.Todos {
 		if td.Status == StatusDone {
 			removed++
 			continue
 		}
 		kept = append(kept, td)
 	}
-	proj.Todos = kept
-	st.RecordEvent(profileName, projectName, 0, "clear")
+	tr.Todos = kept
+	st.RecordEvent(projectName, trackName, 0, "clear")
 	return removed, nil
 }
 
-func (st *State) RemoveProject(profileName, projectName string) error {
-	prof := st.FindProfile(profileName)
-	if prof == nil {
-		return fmt.Errorf("profile %q not found", profileName)
+func (st *State) RemoveTrack(projectName, trackName string) error {
+	proj := st.FindProject(projectName)
+	if proj == nil {
+		return fmt.Errorf("project %q not found", projectName)
 	}
 	idx := -1
-	for i := range prof.Projects {
-		if prof.Projects[i].Name == projectName {
+	for i := range proj.Tracks {
+		if proj.Tracks[i].Name == trackName {
 			idx = i
 			break
 		}
 	}
 	if idx == -1 {
-		return fmt.Errorf("project %s/%s not found", profileName, projectName)
+		return fmt.Errorf("track %s/%s not found", projectName, trackName)
 	}
-	prof.Projects = append(prof.Projects[:idx], prof.Projects[idx+1:]...)
+	proj.Tracks = append(proj.Tracks[:idx], proj.Tracks[idx+1:]...)
 
-	target := profileName + "/" + projectName
+	if proj.ActiveTrack == trackName {
+		proj.ActiveTrack = ""
+		if len(proj.Tracks) > 0 {
+			proj.ActiveTrack = proj.Tracks[len(proj.Tracks)-1].Name
+		}
+	}
+
+	target := projectName + "/" + trackName
 	for dir, bound := range st.Bindings {
 		if bound == target {
 			delete(st.Bindings, dir)
 		}
 	}
-	if st.ActiveProfile == profileName && st.ActiveProject == projectName {
-		st.ActiveProfile = ""
+	if st.ActiveProject == projectName && st.ActiveTrack == trackName {
 		st.ActiveProject = ""
+		st.ActiveTrack = ""
 		st.pickFallbackActive()
 	}
-	st.bumpEvent(st.ActiveProfile, st.ActiveProject, 0, "rm-project")
+	st.bumpEvent(st.ActiveProject, st.ActiveTrack, 0, "rm-track")
 	return nil
 }
 
-func (st *State) RemoveProfile(profileName string) error {
+func (st *State) RemoveProject(projectName string) error {
 	idx := -1
-	for i := range st.Profiles {
-		if st.Profiles[i].Name == profileName {
+	for i := range st.Projects {
+		if st.Projects[i].Name == projectName {
 			idx = i
 			break
 		}
 	}
 	if idx == -1 {
-		return fmt.Errorf("profile %q not found", profileName)
+		return fmt.Errorf("project %q not found", projectName)
 	}
-	st.Profiles = append(st.Profiles[:idx], st.Profiles[idx+1:]...)
-	prefix := profileName + "/"
+	st.Projects = append(st.Projects[:idx], st.Projects[idx+1:]...)
+	prefix := projectName + "/"
 	for dir, bound := range st.Bindings {
-		if strings.HasPrefix(bound, prefix) {
+		if bound == projectName || strings.HasPrefix(bound, prefix) {
 			delete(st.Bindings, dir)
 		}
 	}
-	if st.ActiveProfile == profileName {
-		st.ActiveProfile = ""
+	if st.ActiveProject == projectName {
 		st.ActiveProject = ""
+		st.ActiveTrack = ""
 		st.pickFallbackActive()
 	}
-	st.bumpEvent(st.ActiveProfile, st.ActiveProject, 0, "rm-profile")
+	st.bumpEvent(st.ActiveProject, st.ActiveTrack, 0, "rm-project")
 	return nil
 }
 
 func (st *State) pickFallbackActive() {
-	for _, prof := range st.Profiles {
-		if len(prof.Projects) > 0 {
-			st.ActiveProfile = prof.Name
-			st.ActiveProject = prof.Projects[0].Name
+	for _, proj := range st.Projects {
+		if len(proj.Tracks) > 0 {
+			st.ActiveProject = proj.Name
+			st.ActiveTrack = st.DefaultTrackForProject(proj.Name)
 			return
 		}
 	}
 }
 
-func (st *State) bumpEvent(profileName, projectName string, todoID int, action string) {
+func (st *State) bumpEvent(projectName, trackName string, todoID int, action string) {
 	var seq int64 = 1
 	if st.LastEvent != nil {
 		seq = st.LastEvent.Seq + 1
 	}
 	st.LastEvent = &Event{
 		Seq:     seq,
-		Profile: profileName,
 		Project: projectName,
+		Track:   trackName,
 		TodoID:  todoID,
 		Action:  action,
 		At:      nowMillis(),
 	}
 }
 
-func (p *Project) Counts() (doing, blocked, todo, done int) {
-	for _, td := range p.Todos {
+func (t *Track) Counts() (doing, blocked, todo, done int) {
+	for _, td := range t.Todos {
 		switch td.Status {
 		case StatusDoing:
 			doing++
@@ -891,19 +1034,19 @@ func (p *Project) Counts() (doing, blocked, todo, done int) {
 }
 
 // FormatOneLine returns a single-line smart summary for token-efficient write command output.
-func (st *State) FormatOneLine(profileName, projectName string) string {
-	_, proj := st.FindProject(profileName, projectName)
-	if proj == nil {
-		return fmt.Sprintf("[%s/%s] (not found)\n", profileName, projectName)
+func (st *State) FormatOneLine(projectName, trackName string) string {
+	_, tr := st.FindTrack(projectName, trackName)
+	if tr == nil {
+		return fmt.Sprintf("[%s/%s] (not found)\n", projectName, trackName)
 	}
-	_, _, _, done := proj.Counts()
-	total := len(proj.Todos)
+	_, _, _, done := tr.Counts()
+	total := len(tr.Todos)
 
-	parts := []string{fmt.Sprintf("[%s/%s] %d/%d done", profileName, projectName, done, total)}
+	parts := []string{fmt.Sprintf("[%s/%s] %d/%d done", projectName, trackName, done, total)}
 
 	var firstDoing, firstBlocked, firstTodo *Todo
-	for i := range proj.Todos {
-		td := &proj.Todos[i]
+	for i := range tr.Todos {
+		td := &tr.Todos[i]
 		switch td.Status {
 		case StatusDoing:
 			if firstDoing == nil {
@@ -936,24 +1079,24 @@ func (st *State) FormatOneLine(profileName, projectName string) string {
 	return strings.Join(parts, " · ") + "\n"
 }
 
-// FormatCompact returns a concise multi-line snapshot of a project (used by status/ls/-v).
-func (st *State) FormatCompact(profileName, projectName string) string {
-	_, proj := st.FindProject(profileName, projectName)
-	if proj == nil {
-		return fmt.Sprintf("[%s/%s] (not found)\n", profileName, projectName)
+// FormatCompact returns a concise multi-line snapshot of a track (used by status/ls/-v).
+func (st *State) FormatCompact(projectName, trackName string) string {
+	_, tr := st.FindTrack(projectName, trackName)
+	if tr == nil {
+		return fmt.Sprintf("[%s/%s] (not found)\n", projectName, trackName)
 	}
-	_, _, _, done := proj.Counts()
-	total := len(proj.Todos)
+	_, _, _, done := tr.Counts()
+	total := len(tr.Todos)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "[%s/%s] %d/%d done\n", profileName, projectName, done, total)
+	fmt.Fprintf(&b, "[%s/%s] %d/%d done\n", projectName, trackName, done, total)
 	if total == 0 {
 		b.WriteString("(empty)\n")
 		return b.String()
 	}
 
 	var doingItems, blockedItems, todoItems, doneItems []Todo
-	for _, td := range proj.Todos {
+	for _, td := range tr.Todos {
 		switch td.Status {
 		case StatusDoing:
 			doingItems = append(doingItems, td)

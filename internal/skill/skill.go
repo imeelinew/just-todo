@@ -16,7 +16,10 @@ description: Keep the live pace HUD updated during multi-step or long-running wo
 
 # pace — Agent Working Memory HUD
 
-` + "`pace`" + ` is a global, pure-display TUI task HUD stored at ` + "`~/.pace/state.json`" + ` organized as ` + "`Profile -> Project -> Todos`" + ` (` + "`todo`" + ` / ` + "`doing`" + ` / ` + "`blocked`" + ` / ` + "`done`" + `).
+` + "`pace`" + ` is a global, pure-display TUI task HUD stored at ` + "`~/.pace/state.json`" + ` organized as ` + "`Project -> Track -> Todos`" + ` (` + "`todo`" + ` / ` + "`doing`" + ` / ` + "`blocked`" + ` / ` + "`done`" + `).
+- **Project**: the repository or product (e.g. ` + "`kit`" + `, ` + "`pace`" + `, ` + "`zhufanyun`" + `).
+- **Track**: a focused workstream / feature / release inside that project (e.g. ` + "`settings-redesign`" + `, ` + "`release-0.7.0`" + `).
+
 The user watches it in a Rex pane while you work. All write commands print a 1-line summary by default (pass ` + "`-v`" + ` for the full list).
 
 ## Operating Rules (Do Not Skip)
@@ -26,13 +29,13 @@ The user watches it in a Rex pane while you work. All write commands print a 1-l
      ` + "```sh" + `
      pace open
      ` + "```" + `
-   - Lay out the plan in one atomic call and bind the repo root (` + "`--bind`" + ` automatically binds the enclosing git root so parallel agents in different repos stay isolated):
+   - Lay out the track plan in one atomic call and bind the repo root (` + "`--bind`" + ` binds the enclosing git root to the **project**, so parallel repos stay isolated while new tracks in this repo auto-follow):
      ` + "```sh" + `
-     pace plan <profile>/<project> --start --bind "Step 1" "Step 2" "Step 3"
+     pace plan <project>/<track> --start --bind "Step 1" "Step 2" "Step 3"
      ` + "```" + `
-   - Joining mid-project? Use inline status prefixes in one shot (no flicker):
+   - Joining mid-track? Use inline status prefixes in one shot (no flicker):
      ` + "```sh" + `
-     pace plan <profile>/<project> --replace --bind "[x] Already done" "[~] Working now" "[!] Waiting externally" "Next step"
+     pace plan <project>/<track> --replace --bind "[x] Already done" "[~] Working now" "[!] Waiting externally" "Next step"
      ` + "```" + `
 
 2. **Every milestone transition** (1 ultra-short command):
@@ -58,21 +61,21 @@ The user watches it in a Rex pane while you work. All write commands print a 1-l
 ## Command Quick Reference
 
 - ` + "`pace open [--split right|below] [--ratio 30]`" + ` — open live HUD in Rex (idempotent)
-- ` + "`pace plan [profile/project] \"[x] Done\" \"[~] Doing\" \"[!] Blocked\" \"Next\" [--start] [--replace] [--bind]`" + `
+- ` + "`pace plan [project/track] \"[x] Done\" \"[~] Doing\" \"[!] Blocked\" \"Next\" [--start] [--replace] [--bind]`" + `
 - ` + "`pace next`" + ` — mark current ` + "`doing`" + ` done and start next ` + "`todo`" + `
 - ` + "`pace block <id...> [reason]`" + ` — mark blocked with optional ephemeral reason
-- ` + "`pace add [profile/project] \"title\" [--doing]`" + ` — add item(s)
+- ` + "`pace add [project/track] \"title\" [--doing]`" + ` — add item(s)
 - ` + "`pace doing <id...>`" + ` / ` + "`pace done <id...> [--next]`" + ` / ` + "`pace todo <id...>`" + ` — update status
 - ` + "`pace rename <id> \"new title\"`" + ` / ` + "`pace rm <id...>`" + ` / ` + "`pace clear --done`" + ` — tidy items
-- ` + "`pace use <profile>/<project> [--bind]`" + ` — switch active project & bind git root
-- ` + "`pace status`" + ` / ` + "`pace ls [profile[/project]]`" + ` — full board snapshot
+- ` + "`pace use <project>/<track> [--bind]`" + ` — switch active track & bind git root to project
+- ` + "`pace status`" + ` / ` + "`pace ls [project[/track]]`" + ` — full board snapshot
 
-Keep titles short and concrete, matching the user's conversation language (e.g. Chinese when conversing in Chinese, English when conversing in English). No dates or notes. Keep profile and project slugs short and lowercase.
+Keep titles short and concrete, matching the user's conversation language (e.g. Chinese when conversing in Chinese, English when conversing in English). No dates or notes. Keep project and track slugs short and lowercase.
 `
 
 const GlobalRuleSnippet = `## Live Task Tracking (pace)
-- For any multi-step or long-running task, use ` + "`pace`" + ` to track live progress (` + "`Profile -> Project -> Todos`" + `).
-- At task start: run ` + "`pace open`" + ` (idempotent Rex HUD; pass ` + "`--split=below`" + ` if right pane is occupied) and ` + "`pace plan <profile>/<project> --start --bind ...`" + `.
+- For any multi-step or long-running task, use ` + "`pace`" + ` to track live progress (` + "`Project -> Track -> Todos`" + `).
+- At task start: run ` + "`pace open`" + ` (idempotent Rex HUD; pass ` + "`--split=below`" + ` if right pane is occupied) and ` + "`pace plan <project>/<track> --start --bind ...`" + `.
 - Write todo titles in the user's conversation language; update on every milestone (` + "`pace next`" + ` / ` + "`pace block`" + ` / ` + "`pace add`" + ` / ` + "`pace done`" + `) and mark all finished items ` + "`done`" + ` before concluding.`
 
 func DefaultInstallDir() (string, error) {

@@ -17,7 +17,7 @@ func TestStoreLifecycleAndConcurrency(t *testing.T) {
 
 	// Mixed-state plan initialization
 	_, err = st.Update(func(s *State) error {
-		added, err := s.AddTodos("personal", "pace", []string{
+		added, err := s.AddTodos("kit", "settings-redesign", []string{
 			"[x] Design",
 			"[~] Build",
 			"[!] Deploy",
@@ -41,19 +41,18 @@ func TestStoreLifecycleAndConcurrency(t *testing.T) {
 
 	// Block with reason, then clear reason when unblocked
 	_, err = st.Update(func(s *State) error {
-		blocked, err := s.BlockTodos("personal", "pace", []int{3}, "等待发布窗口")
+		blocked, err := s.BlockTodos("kit", "settings-redesign", []int{3}, "等待发布窗口")
 		if err != nil {
 			return err
 		}
 		if len(blocked) != 1 || blocked[0].Reason != "等待发布窗口" {
 			t.Fatalf("unexpected blocked: %+v", blocked)
 		}
-		oneLine := s.FormatOneLine("personal", "pace")
+		oneLine := s.FormatOneLine("kit", "settings-redesign")
 		if !strings.Contains(oneLine, "doing #2 Build") || !strings.Contains(oneLine, "blocked #3 Deploy (等待发布窗口)") || !strings.Contains(oneLine, "next #4 Ship") {
 			t.Fatalf("unexpected oneLine: %q", oneLine)
 		}
-		// Unblocking clears reason automatically
-		changed, _, err := s.SetStatus("personal", "pace", []int{3}, StatusDoing, false)
+		changed, _, err := s.SetStatus("kit", "settings-redesign", []int{3}, StatusDoing, false)
 		if err != nil {
 			return err
 		}
@@ -68,7 +67,7 @@ func TestStoreLifecycleAndConcurrency(t *testing.T) {
 
 	// AdvanceNext completes doing items (#2 and #3) and starts #4
 	_, err = st.Update(func(s *State) error {
-		comp, started, err := s.AdvanceNext("personal", "pace")
+		comp, started, err := s.AdvanceNext("kit", "settings-redesign")
 		if err != nil {
 			return err
 		}
@@ -84,7 +83,7 @@ func TestStoreLifecycleAndConcurrency(t *testing.T) {
 		t.Fatalf("advance: %v", err)
 	}
 
-	// Git-root auto-binding from a nested subdirectory
+	// Git-root project-level auto-binding from a nested subdirectory
 	repoRoot := filepath.Join(dir, "repo")
 	subDir := filepath.Join(repoRoot, "pkg", "sub")
 	if err := os.MkdirAll(filepath.Join(repoRoot, ".git"), 0o755); err != nil {
@@ -94,7 +93,7 @@ func TestStoreLifecycleAndConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = st.Update(func(s *State) error {
-		bound, err := s.BindDir(subDir, "work", "api")
+		bound, err := s.BindDir(subDir, "work", "api-v1")
 		if err != nil {
 			return err
 		}
@@ -111,13 +110,12 @@ func TestStoreLifecycleAndConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	// Resolve from repo root works even though --bind was run from pkg/sub!
-	prof, proj, err := loaded.ResolveTarget("", "", repoRoot)
+	proj, tr, err := loaded.ResolveTarget("", "", repoRoot)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	if prof != "work" || proj != "api" {
-		t.Fatalf("expected work/api, got %s/%s", prof, proj)
+	if proj != "work" || tr != "api-v1" {
+		t.Fatalf("expected work/api-v1, got %s/%s", proj, tr)
 	}
 
 	// Concurrent writes with flock
@@ -127,7 +125,7 @@ func TestStoreLifecycleAndConcurrency(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			_, err := st.Update(func(s *State) error {
-				_, err := s.AddTodos("work", "api", []string{"Concurrent item"}, false, false)
+				_, err := s.AddTodos("work", "api-v1", []string{"Concurrent item"}, false, false)
 				return err
 			})
 			if err != nil {
@@ -141,8 +139,75 @@ func TestStoreLifecycleAndConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("final load: %v", err)
 	}
-	_, apiProj := final.FindProject("work", "api")
-	if apiProj == nil || len(apiProj.Todos) != 12 {
-		t.Fatalf("expected 12 concurrent todos, got %+v", apiProj)
+	_, apiTrack := final.FindTrack("work", "api-v1")
+	if apiTrack == nil || len(apiTrack.Todos) != 12 {
+		t.Fatalf("expected 12 concurrent todos, got %+v", apiTrack)
+	}
+}
+
+func TestV1AutoMigration(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1JSON := `{
+  "version": 1,
+  "active_profile": "kit",
+  "active_project": "release-0.7.0",
+  "bindings": {
+    "/Users/eli/Work/app": "work/miniapp"
+  },
+  "profiles": [
+    {
+      "name": "kit",
+      "projects": [
+        {
+          "name": "release-0.7.0",
+          "next_id": 2,
+          "updated_at": 1000,
+          "todos": [{"id": 1, "title": "Ship release", "status": "doing"}]
+        }
+      ]
+    },
+    {
+      "name": "work",
+      "projects": [
+        {
+          "name": "miniapp",
+          "next_id": 2,
+          "updated_at": 900,
+          "todos": [{"id": 1, "title": "Deploy prod", "status": "blocked", "reason": "waiting"}]
+        }
+      ]
+    }
+  ],
+  "last_event": {
+    "seq": 5,
+    "profile": "kit",
+    "project": "release-0.7.0",
+    "todo_id": 1,
+    "action": "doing",
+    "at": 1000
+  }
+}`
+	if err := os.WriteFile(st.StatePath, []byte(v1JSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := st.Load()
+	if err != nil {
+		t.Fatalf("load v1: %v", err)
+	}
+	if s.Version != CurrentVersion || s.ActiveProject != "kit" || s.ActiveTrack != "release-0.7.0" {
+		t.Fatalf("unexpected migrated header: %+v", s)
+	}
+	if len(s.Projects) != 2 {
+		t.Fatalf("expected 2 migrated projects, got %d", len(s.Projects))
+	}
+	// Legacy project/track binding continues to resolve seamlessly
+	p, tr, err := s.ResolveTarget("", "", "/Users/eli/Work/app/src")
+	if err != nil || p != "work" || tr != "miniapp" {
+		t.Fatalf("expected legacy binding work/miniapp, got %s/%s (err=%v)", p, tr, err)
 	}
 }

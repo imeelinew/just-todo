@@ -17,7 +17,7 @@ import (
 
 const (
 	narrowBreakpoint = 80
-	sidebarWidth     = 26
+	sidebarWidth     = 28
 	maxCompactDone   = 5
 	shownCompactDone = 3
 	mouseScrollLines = 2 // matches lazygit gui.scrollHeight default for smooth scrolling
@@ -38,9 +38,9 @@ type watchEventMsg struct{}
 type followMode int
 
 const (
-	followGlobal followMode = iota // follows any agent update across all projects
-	followLocal                    // locked to cwd's bound project (ignores other repos' updates)
-	followPinned                   // user manually browsed to another profile/project
+	followGlobal followMode = iota // follows any agent update across all projects & tracks
+	followLocal                    // locked to cwd's bound project (follows tracks inside it, ignores other repos)
+	followPinned                   // user manually browsed to another project/track
 )
 
 type model struct {
@@ -53,8 +53,8 @@ type model struct {
 	loadErr      error
 	width        int
 	height       int
-	profileIdx   int
 	projectIdx   int
+	trackIdx     int
 	scroll       int
 	mode         followMode
 	preferGlobal bool
@@ -104,9 +104,9 @@ var (
 				Bold(true).
 				Foreground(colorMuted)
 
-	styleProjectTitle = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(colorPrimary)
+	styleTrackTitle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(colorPrimary)
 
 	styleDoingBar = lipgloss.NewStyle().
 			Bold(true).
@@ -164,7 +164,7 @@ var (
 	styleScrollTrack = lipgloss.NewStyle().
 				Foreground(colorBorder)
 
-	styleSidebarProfile = lipgloss.NewStyle().
+	styleSidebarProject = lipgloss.NewStyle().
 				Bold(true).
 				Foreground(colorMuted)
 
@@ -175,6 +175,13 @@ var (
 	styleSidebarItem = lipgloss.NewStyle().
 				Foreground(colorSecondary)
 )
+
+func envTarget() string {
+	if v := strings.TrimSpace(os.Getenv("PACE_TRACK")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("PACE_PROJECT"))
+}
 
 func Run(st *store.Store) error {
 	if err := st.EnsureDir(); err != nil {
@@ -218,7 +225,7 @@ func Run(st *store.Store) error {
 		watcher:   watcher,
 		watchCh:   watchCh,
 		cwd:       cwd,
-		envTarget: strings.TrimSpace(os.Getenv("PACE_PROJECT")),
+		envTarget: envTarget(),
 		state:     initial,
 		loadErr:   err,
 		mode:      followGlobal,
@@ -246,7 +253,6 @@ func waitForWatch(ch <-chan struct{}) tea.Cmd {
 		if !ok {
 			return nil
 		}
-		// Small coalesce window to let rapid atomic renames settle.
 		time.Sleep(15 * time.Millisecond)
 		return watchEventMsg{}
 	}
@@ -281,9 +287,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// If opened in a repo before --bind was run, auto-lock to the newly bound project.
 		if m.mode == followGlobal && !m.preferGlobal {
-			if bp, bpr, ok := m.resolveLocalBinding(); ok {
+			if bp, btr, ok := m.resolveLocalBinding(); ok {
 				m.mode = followLocal
-				m.selectByName(bp, bpr)
+				m.selectLocal(bp, btr)
 			}
 		}
 
@@ -293,20 +299,28 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			switch m.mode {
 			case followLocal:
-				bp, bpr, ok := m.resolveLocalBinding()
+				bp, btr, ok := m.resolveLocalBinding()
 				if ok {
-					m.selectByName(bp, bpr)
-					if ev.Profile == bp && ev.Project == bpr {
+					matched := ev.Project == bp && (btr == "" || ev.Track == btr)
+					if matched {
+						prevProj, prevTrack := m.currentSelection()
+						m.selectByName(ev.Project, ev.Track)
+						if prevProj == nil || prevTrack == nil || prevProj.Name != ev.Project || prevTrack.Name != ev.Track {
+							m.scroll = 0
+						}
 						m.triggerFlash(ev)
 						seq := ev.Seq
 						cmds = append(cmds, tea.Tick(flashDuration, func(time.Time) tea.Msg {
 							return flashClearMsg{seq: seq}
 						}))
+					} else {
+						// Keep selection anchored on local binding.
+						m.selectLocal(bp, btr)
 					}
 				} else {
 					// Binding was removed; fall back to global follow.
 					m.mode = followGlobal
-					m.selectByName(ev.Profile, ev.Project)
+					m.selectByName(ev.Project, ev.Track)
 					m.scroll = 0
 					m.triggerFlash(ev)
 					seq := ev.Seq
@@ -315,7 +329,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}))
 				}
 			case followGlobal:
-				m.selectByName(ev.Profile, ev.Project)
+				m.selectByName(ev.Project, ev.Track)
 				m.scroll = 0
 				m.triggerFlash(ev)
 				seq := ev.Seq
@@ -323,8 +337,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return flashClearMsg{seq: seq}
 				}))
 			case followPinned:
-				prof, proj := m.currentSelection()
-				if prof != nil && proj != nil && ev.Profile == prof.Name && ev.Project == proj.Name {
+				proj, tr := m.currentSelection()
+				if proj != nil && tr != nil && ev.Project == proj.Name && ev.Track == tr.Name {
 					m.triggerFlash(ev)
 					seq := ev.Seq
 					cmds = append(cmds, tea.Tick(flashDuration, func(time.Time) tea.Msg {
@@ -335,8 +349,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			switch m.mode {
 			case followLocal:
-				if bp, bpr, ok := m.resolveLocalBinding(); ok {
-					m.selectByName(bp, bpr)
+				if bp, btr, ok := m.resolveLocalBinding(); ok {
+					m.selectLocal(bp, btr)
 				}
 			case followGlobal:
 				m.syncSelectionToActive()
@@ -393,33 +407,33 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scroll = m.maxScroll()
 			return m, nil
 		case "tab":
-			if len(m.state.Profiles) > 1 {
+			if len(m.state.Projects) > 1 {
 				m.mode = followPinned
-				m.profileIdx = (m.profileIdx + 1) % len(m.state.Profiles)
-				m.projectIdx = 0
+				m.projectIdx = (m.projectIdx + 1) % len(m.state.Projects)
+				m.trackIdx = 0
 				m.scroll = 0
 			}
 			return m, nil
 		case "shift+tab":
-			if len(m.state.Profiles) > 1 {
+			if len(m.state.Projects) > 1 {
 				m.mode = followPinned
-				m.profileIdx = (m.profileIdx - 1 + len(m.state.Profiles)) % len(m.state.Profiles)
-				m.projectIdx = 0
+				m.projectIdx = (m.projectIdx - 1 + len(m.state.Projects)) % len(m.state.Projects)
+				m.trackIdx = 0
 				m.scroll = 0
 			}
 			return m, nil
 		case "l", "right", "]":
-			m.stepProject(1)
+			m.stepTrack(1)
 			return m, nil
 		case "h", "left", "[":
-			m.stepProject(-1)
+			m.stepTrack(-1)
 			return m, nil
 		case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 			idx := int(msg.String()[0] - '1')
-			if idx >= 0 && idx < len(m.state.Profiles) {
+			if idx >= 0 && idx < len(m.state.Projects) {
 				m.mode = followPinned
-				m.profileIdx = idx
-				m.projectIdx = 0
+				m.projectIdx = idx
+				m.trackIdx = 0
 				m.scroll = 0
 			}
 			return m, nil
@@ -428,17 +442,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *model) stepProject(delta int) {
-	if len(m.state.Profiles) == 0 {
+func (m *model) stepTrack(delta int) {
+	if len(m.state.Projects) == 0 {
 		return
 	}
-	// Flatten (profileIdx, projectIdx) pairs so h/l smoothly navigates across projects.
-	type pair struct{ p, pr int }
+	type pair struct{ p, t int }
 	var all []pair
 	cur := 0
-	for i, prof := range m.state.Profiles {
-		for j := range prof.Projects {
-			if i == m.profileIdx && j == m.projectIdx {
+	for i, proj := range m.state.Projects {
+		for j := range proj.Tracks {
+			if i == m.projectIdx && j == m.trackIdx {
 				cur = len(all)
 			}
 			all = append(all, pair{i, j})
@@ -449,36 +462,55 @@ func (m *model) stepProject(delta int) {
 	}
 	m.mode = followPinned
 	next := (cur + delta + len(all)) % len(all)
-	m.profileIdx = all[next].p
-	m.projectIdx = all[next].pr
+	m.projectIdx = all[next].p
+	m.trackIdx = all[next].t
 	m.scroll = 0
 }
 
-func (m *model) resolveLocalBinding() (string, string, bool) {
+func (m *model) resolveLocalBinding() (project, track string, ok bool) {
 	if m.state == nil {
 		return "", "", false
 	}
 	if m.envTarget != "" {
-		if p, pr, ok := store.ParseTargetPair(m.envTarget); ok {
-			if _, proj := m.state.FindProject(p, pr); proj != nil {
-				return p, pr, true
+		if p, tr, isPair := store.ParseTargetPair(m.envTarget); isPair {
+			if _, found := m.state.FindTrack(p, tr); found != nil {
+				return p, tr, true
+			}
+		} else if !strings.Contains(m.envTarget, "/") {
+			if proj := m.state.FindProject(m.envTarget); proj != nil {
+				return proj.Name, "", true
 			}
 		}
 	}
 	if m.cwd != "" {
-		if p, pr, ok := m.state.LookupBinding(m.cwd); ok {
-			if _, proj := m.state.FindProject(p, pr); proj != nil {
-				return p, pr, true
+		if p, tr, found := m.state.LookupBinding(m.cwd); found {
+			if tr != "" {
+				if _, ftr := m.state.FindTrack(p, tr); ftr != nil {
+					return p, tr, true
+				}
+			}
+			if proj := m.state.FindProject(p); proj != nil {
+				return proj.Name, "", true
 			}
 		}
 	}
 	return "", "", false
 }
 
+func (m *model) selectLocal(projectName, pinnedTrack string) {
+	if pinnedTrack != "" {
+		if m.selectByName(projectName, pinnedTrack) {
+			return
+		}
+	}
+	tr := m.state.DefaultTrackForProject(projectName)
+	m.selectByName(projectName, tr)
+}
+
 func (m *model) initFollowTarget() {
-	if bp, bpr, ok := m.resolveLocalBinding(); ok {
+	if bp, btr, ok := m.resolveLocalBinding(); ok {
 		m.mode = followLocal
-		m.selectByName(bp, bpr)
+		m.selectLocal(bp, btr)
 		m.clampSelection()
 		return
 	}
@@ -487,10 +519,9 @@ func (m *model) initFollowTarget() {
 }
 
 func (m *model) toggleFollowMode() {
-	bp, bpr, hasLocal := m.resolveLocalBinding()
+	bp, btr, hasLocal := m.resolveLocalBinding()
 	switch m.mode {
 	case followLocal:
-		// Switch from repo-locked to global follow.
 		m.mode = followGlobal
 		m.preferGlobal = true
 		m.syncSelectionToActive()
@@ -499,7 +530,7 @@ func (m *model) toggleFollowMode() {
 		if hasLocal {
 			m.mode = followLocal
 			m.preferGlobal = false
-			m.selectByName(bp, bpr)
+			m.selectLocal(bp, btr)
 			m.scroll = 0
 		} else {
 			m.mode = followPinned
@@ -508,7 +539,7 @@ func (m *model) toggleFollowMode() {
 		if hasLocal {
 			m.mode = followLocal
 			m.preferGlobal = false
-			m.selectByName(bp, bpr)
+			m.selectLocal(bp, btr)
 		} else {
 			m.mode = followGlobal
 			m.syncSelectionToActive()
@@ -525,33 +556,33 @@ func (m *model) triggerFlash(ev *store.Event) {
 }
 
 func (m *model) syncSelectionToActive() {
-	if m.state == nil || len(m.state.Profiles) == 0 {
-		m.profileIdx = 0
+	if m.state == nil || len(m.state.Projects) == 0 {
 		m.projectIdx = 0
+		m.trackIdx = 0
 		return
 	}
-	if m.state.ActiveProfile != "" {
-		if m.selectByName(m.state.ActiveProfile, m.state.ActiveProject) {
+	if m.state.ActiveProject != "" {
+		if m.selectByName(m.state.ActiveProject, m.state.ActiveTrack) {
 			return
 		}
 	}
 	m.clampSelection()
 }
 
-func (m *model) selectByName(profileName, projectName string) bool {
+func (m *model) selectByName(projectName, trackName string) bool {
 	if m.state == nil {
 		return false
 	}
-	for i, prof := range m.state.Profiles {
-		if prof.Name == profileName {
-			m.profileIdx = i
-			for j, proj := range prof.Projects {
-				if proj.Name == projectName {
-					m.projectIdx = j
+	for i, proj := range m.state.Projects {
+		if proj.Name == projectName {
+			m.projectIdx = i
+			for j, tr := range proj.Tracks {
+				if tr.Name == trackName {
+					m.trackIdx = j
 					return true
 				}
 			}
-			m.projectIdx = 0
+			m.trackIdx = 0
 			return true
 		}
 	}
@@ -559,32 +590,32 @@ func (m *model) selectByName(profileName, projectName string) bool {
 }
 
 func (m *model) clampSelection() {
-	if m.state == nil || len(m.state.Profiles) == 0 {
-		m.profileIdx = 0
+	if m.state == nil || len(m.state.Projects) == 0 {
 		m.projectIdx = 0
+		m.trackIdx = 0
 		return
 	}
-	if m.profileIdx < 0 || m.profileIdx >= len(m.state.Profiles) {
-		m.profileIdx = 0
+	if m.projectIdx < 0 || m.projectIdx >= len(m.state.Projects) {
+		m.projectIdx = 0
 	}
-	projs := m.state.Profiles[m.profileIdx].Projects
-	if len(projs) == 0 {
-		m.projectIdx = 0
-	} else if m.projectIdx < 0 || m.projectIdx >= len(projs) {
-		m.projectIdx = 0
+	tracks := m.state.Projects[m.projectIdx].Tracks
+	if len(tracks) == 0 {
+		m.trackIdx = 0
+	} else if m.trackIdx < 0 || m.trackIdx >= len(tracks) {
+		m.trackIdx = 0
 	}
 }
 
-func (m *model) currentSelection() (*store.Profile, *store.Project) {
-	if m.state == nil || len(m.state.Profiles) == 0 {
+func (m *model) currentSelection() (*store.Project, *store.Track) {
+	if m.state == nil || len(m.state.Projects) == 0 {
 		return nil, nil
 	}
 	m.clampSelection()
-	prof := &m.state.Profiles[m.profileIdx]
-	if len(prof.Projects) == 0 {
-		return prof, nil
+	proj := &m.state.Projects[m.projectIdx]
+	if len(proj.Tracks) == 0 {
+		return proj, nil
 	}
-	return prof, &prof.Projects[m.projectIdx]
+	return proj, &proj.Tracks[m.trackIdx]
 }
 
 func (m model) View() string {
@@ -597,7 +628,7 @@ func (m model) View() string {
 		h = 24
 	}
 
-	if m.state == nil || len(m.state.Profiles) == 0 {
+	if m.state == nil || len(m.state.Projects) == 0 {
 		return m.renderEmpty(w, h)
 	}
 
@@ -614,10 +645,10 @@ func (m model) renderEmpty(w, h int) string {
 
 	body := lipgloss.JoinVertical(
 		lipgloss.Center,
-		styleProjectTitle.Render("Waiting for agent updates..."),
+		styleTrackTitle.Render("Waiting for agent updates..."),
 		"",
 		styleFooter.Render("Agent quick start:"),
-		styleTodoBullet.Render(`pace plan personal/app --start "First step"`),
+		styleTodoBullet.Render(`pace plan kit/v1 --start --bind "First step"`),
 	)
 	centered := lipgloss.Place(maxInt(1, w-2), maxInt(1, h-5), lipgloss.Center, lipgloss.Center, body)
 	footer := styleFooter.Render("q quit")
@@ -639,31 +670,26 @@ func (m model) followBadge() string {
 
 func (m model) renderNarrow(w, h int) string {
 	innerW := maxInt(20, w-2)
-	prof, proj := m.currentSelection()
+	proj, tr := m.currentSelection()
 
-	// Top bar: profile pills + live indicator
 	badge := m.followBadge()
 	badgeW := lipgloss.Width(badge)
 	tabsBudget := maxInt(8, innerW-badgeW-1)
-	tabs := m.renderProfileTabs(tabsBudget)
+	tabs := m.renderProjectTabs(tabsBudget)
 	topBar := joinLeftRight(tabs, badge, innerW)
 	sep := styleDivider.Render(strings.Repeat("─", innerW))
 
-	// Project header
-	var projHeader string
-	if proj != nil {
-		projHeader = m.renderProjectHeader(proj, innerW, false, "")
-	} else if prof != nil {
-		projHeader = styleFooter.Render(fmt.Sprintf("%s / (no projects)", prof.Name))
+	var trackHeader string
+	if tr != nil {
+		trackHeader = m.renderTrackHeader(tr, innerW, false, "")
+	} else if proj != nil {
+		trackHeader = styleFooter.Render(fmt.Sprintf("%s / (no tracks)", proj.Name))
 	}
 
-	// Footer lines
-	otherLine := m.renderOtherProjectsLine(prof, proj, innerW)
-	keyHints := truncateVisual("tab prof · h/l proj · f follow · c done · q quit", innerW)
+	otherLine := m.renderOtherTracksLine(proj, tr, innerW)
+	keyHints := truncateVisual("tab proj · h/l track · f follow · c done · q quit", innerW)
 	footer := styleFooter.Render(keyHints)
 
-	// Calculate remaining height for task list
-	// topBar(1) + sep(1) + projHeader(1) + blank(1) + footer(1) + optional otherLine(1)
 	reserved := 5
 	if otherLine != "" {
 		reserved++
@@ -671,13 +697,13 @@ func (m model) renderNarrow(w, h int) string {
 	bodyHeight := maxInt(3, h-reserved)
 
 	var body string
-	if proj != nil {
-		body = m.renderTodoList(prof.Name, proj, innerW, bodyHeight, true)
+	if tr != nil {
+		body = m.renderTodoList(proj.Name, tr, innerW, bodyHeight, true)
 	} else {
 		body = styleFooter.Render("(empty)")
 	}
 
-	parts := []string{topBar, sep, projHeader, "", body}
+	parts := []string{topBar, sep, trackHeader, "", body}
 	if otherLine != "" {
 		parts = append(parts, otherLine)
 	}
@@ -688,17 +714,16 @@ func (m model) renderNarrow(w, h int) string {
 
 func (m model) renderWide(w, h int) string {
 	innerW := maxInt(60, w-2)
-	prof, proj := m.currentSelection()
+	proj, tr := m.currentSelection()
 
-	// Top header bar
 	title := styleBrand.Render("PACE")
-	if prof != nil && proj != nil {
-		title += styleFooter.Render(fmt.Sprintf("  %s / %s", prof.Name, proj.Name))
+	if proj != nil && tr != nil {
+		title += styleFooter.Render(fmt.Sprintf("  %s / %s", proj.Name, tr.Name))
 	}
 	topBar := joinLeftRight(title, m.followBadge(), innerW)
 	topSep := styleDivider.Render(strings.Repeat("─", innerW))
 
-	footerText := "↑↓ scroll · h/l project · tab profile · c toggle done · f follow · q quit"
+	footerText := "↑↓ scroll · h/l track · tab project · c toggle done · f follow · q quit"
 	bottomSep := styleDivider.Render(strings.Repeat("─", innerW))
 	footer := styleFooter.Render(truncateVisual(footerText, innerW))
 
@@ -706,26 +731,23 @@ func (m model) renderWide(w, h int) string {
 	leftW := sidebarWidth
 	rightW := maxInt(30, innerW-leftW-3)
 
-	// Sidebar
 	sidebarLines := m.renderSidebar(leftW, contentH)
 	sidebarBox := lipgloss.NewStyle().Width(leftW).Height(contentH).Render(sidebarLines)
 
-	// Vertical divider
 	vBarLines := make([]string, contentH)
 	for i := range vBarLines {
 		vBarLines[i] = styleDivider.Render(" │ ")
 	}
 	vBar := strings.Join(vBarLines, "\n")
 
-	// Main pane
 	var mainContent string
-	if proj != nil {
-		header := m.renderProjectHeader(proj, rightW, true, prof.Name)
+	if tr != nil {
+		header := m.renderTrackHeader(tr, rightW, true, proj.Name)
 		listH := maxInt(2, contentH-2)
-		list := m.renderTodoList(prof.Name, proj, rightW, listH, false)
+		list := m.renderTodoList(proj.Name, tr, rightW, listH, false)
 		mainContent = lipgloss.JoinVertical(lipgloss.Left, header, "", list)
-	} else if prof != nil {
-		mainContent = styleFooter.Render(fmt.Sprintf("Profile %q has no projects yet.", prof.Name))
+	} else if proj != nil {
+		mainContent = styleFooter.Render(fmt.Sprintf("Project %q has no tracks yet.", proj.Name))
 	}
 	mainBox := lipgloss.NewStyle().Width(rightW).Height(contentH).Render(mainContent)
 
@@ -736,15 +758,15 @@ func (m model) renderWide(w, h int) string {
 	)
 }
 
-func (m model) renderProfileTabs(maxW int) string {
+func (m model) renderProjectTabs(maxW int) string {
 	var parts []string
 	used := 0
-	for i, prof := range m.state.Profiles {
+	for i, proj := range m.state.Projects {
 		var rendered string
-		if i == m.profileIdx {
-			rendered = styleTabActive.Render(prof.Name)
+		if i == m.projectIdx {
+			rendered = styleTabActive.Render(proj.Name)
 		} else {
-			rendered = styleTabInactive.Render(prof.Name)
+			rendered = styleTabInactive.Render(proj.Name)
 		}
 		rw := lipgloss.Width(rendered)
 		if used > 0 && used+rw+1 > maxW {
@@ -756,13 +778,13 @@ func (m model) renderProfileTabs(maxW int) string {
 	return strings.Join(parts, " ")
 }
 
-func (m model) renderProjectHeader(proj *store.Project, width int, showProfilePrefix bool, profileName string) string {
-	_, _, _, done := proj.Counts()
-	total := len(proj.Todos)
+func (m model) renderTrackHeader(tr *store.Track, width int, showProjectPrefix bool, projectName string) string {
+	_, _, _, done := tr.Counts()
+	total := len(tr.Todos)
 
-	name := proj.Name
-	if showProfilePrefix && profileName != "" {
-		name = profileName + " / " + proj.Name
+	name := tr.Name
+	if showProjectPrefix && projectName != "" {
+		name = projectName + " / " + tr.Name
 	}
 
 	barWidth := 10
@@ -777,25 +799,25 @@ func (m model) renderProjectHeader(proj *store.Project, width int, showProfilePr
 	rightW := lipgloss.Width(right)
 
 	leftBudget := maxInt(6, width-rightW-2)
-	left := styleProjectTitle.Render(truncateVisual(name, leftBudget))
+	left := styleTrackTitle.Render(truncateVisual(name, leftBudget))
 	return joinLeftRight(left, right, width)
 }
 
 func (m model) renderSidebar(width, height int) string {
 	var lines []string
-	for i, prof := range m.state.Profiles {
+	for i, proj := range m.state.Projects {
 		if i > 0 {
 			lines = append(lines, "")
 		}
-		lines = append(lines, styleSidebarProfile.Render(truncateVisual(strings.ToUpper(prof.Name), width)))
-		if len(prof.Projects) == 0 {
+		lines = append(lines, styleSidebarProject.Render(truncateVisual(strings.ToUpper(proj.Name), width)))
+		if len(proj.Tracks) == 0 {
 			lines = append(lines, styleFooter.Render("  (empty)"))
 			continue
 		}
-		for j, proj := range prof.Projects {
-			doing, blocked, _, done := proj.Counts()
-			total := len(proj.Todos)
-			selected := i == m.profileIdx && j == m.projectIdx
+		for j, tr := range proj.Tracks {
+			doing, blocked, _, done := tr.Counts()
+			total := len(tr.Todos)
+			selected := i == m.projectIdx && j == m.trackIdx
 
 			prefix := "  "
 			if selected {
@@ -814,7 +836,7 @@ func (m model) renderSidebar(width, height int) string {
 			rightW := lipgloss.Width(right)
 
 			nameBudget := maxInt(4, width-rightW-3)
-			name := truncateVisual(proj.Name, nameBudget)
+			name := truncateVisual(tr.Name, nameBudget)
 			var left string
 			if selected {
 				left = styleSidebarSelected.Render(prefix + name)
@@ -846,24 +868,23 @@ func (m model) viewportMetrics() (listW, listH int, compact bool) {
 		return rightW, maxInt(2, contentH-2), false
 	}
 	innerW := maxInt(20, w-2)
-	prof, proj := m.currentSelection()
+	proj, tr := m.currentSelection()
 	reserved := 5
-	if m.renderOtherProjectsLine(prof, proj, innerW) != "" {
+	if m.renderOtherTracksLine(proj, tr, innerW) != "" {
 		reserved++
 	}
 	return innerW, maxInt(3, h-reserved), true
 }
 
 func (m model) maxScroll() int {
-	prof, proj := m.currentSelection()
-	if prof == nil || proj == nil || len(proj.Todos) == 0 {
+	proj, tr := m.currentSelection()
+	if proj == nil || tr == nil || len(tr.Todos) == 0 {
 		return 0
 	}
 	listW, listH, compact := m.viewportMetrics()
-	lines := m.buildTodoLines(prof.Name, proj, listW, compact)
+	lines := m.buildTodoLines(proj.Name, tr, listW, compact)
 	if len(lines) > listH && listW > 12 {
-		// Recompute with 2-column scrollbar gutter so wrapping stays exact.
-		lines = m.buildTodoLines(prof.Name, proj, listW-2, compact)
+		lines = m.buildTodoLines(proj.Name, tr, listW-2, compact)
 	}
 	return maxInt(0, len(lines)-listH)
 }
@@ -883,9 +904,9 @@ func (m *model) scrollBy(delta int) {
 	m.clampScroll()
 }
 
-func (m model) buildTodoLines(profileName string, proj *store.Project, width int, compact bool) []string {
+func (m model) buildTodoLines(projectName string, tr *store.Track, width int, compact bool) []string {
 	var doingItems, blockedItems, todoItems, doneItems []store.Todo
-	for _, td := range proj.Todos {
+	for _, td := range tr.Todos {
 		switch td.Status {
 		case store.StatusDoing:
 			doingItems = append(doingItems, td)
@@ -902,14 +923,13 @@ func (m model) buildTodoLines(profileName string, proj *store.Project, width int
 		if !m.flashActive || m.state.LastEvent == nil {
 			return false
 		}
-		return m.state.LastEvent.Profile == profileName &&
-			m.state.LastEvent.Project == proj.Name &&
+		return m.state.LastEvent.Project == projectName &&
+			m.state.LastEvent.Track == tr.Name &&
 			m.flashTodoID == id
 	}
 
 	var lines []string
 
-	// DOING
 	if len(doingItems) > 0 {
 		if !compact {
 			lines = append(lines, styleSectionHeader.Render("NOW"))
@@ -922,7 +942,6 @@ func (m model) buildTodoLines(profileName string, proj *store.Project, width int
 		}
 	}
 
-	// BLOCKED
 	if len(blockedItems) > 0 {
 		if !compact {
 			lines = append(lines, styleSectionHeader.Render("BLOCKED"))
@@ -935,7 +954,6 @@ func (m model) buildTodoLines(profileName string, proj *store.Project, width int
 		}
 	}
 
-	// TODO
 	if len(todoItems) > 0 {
 		if !compact {
 			lines = append(lines, styleSectionHeader.Render("NEXT"))
@@ -948,7 +966,6 @@ func (m model) buildTodoLines(profileName string, proj *store.Project, width int
 		}
 	}
 
-	// DONE
 	if len(doneItems) > 0 {
 		if compact {
 			if len(doingItems) > 0 || len(blockedItems) > 0 || len(todoItems) > 0 {
@@ -958,7 +975,6 @@ func (m model) buildTodoLines(profileName string, proj *store.Project, width int
 			lines = append(lines, styleSectionHeader.Render(fmt.Sprintf("DONE (%d)", len(doneItems))))
 		}
 
-		// Most recent (highest ID) first so the latest completed task is always right at the top of DONE.
 		sort.Slice(doneItems, func(i, j int) bool { return doneItems[i].ID > doneItems[j].ID })
 
 		visible := doneItems
@@ -978,17 +994,17 @@ func (m model) buildTodoLines(profileName string, proj *store.Project, width int
 	return lines
 }
 
-func (m model) renderTodoList(profileName string, proj *store.Project, width, height int, compact bool) string {
-	if len(proj.Todos) == 0 {
-		return styleFooter.Render("No todos in this project yet.")
+func (m model) renderTodoList(projectName string, tr *store.Track, width, height int, compact bool) string {
+	if len(tr.Todos) == 0 {
+		return styleFooter.Render("No todos in this track yet.")
 	}
 
-	lines := m.buildTodoLines(profileName, proj, width, compact)
+	lines := m.buildTodoLines(projectName, tr, width, compact)
 	showScrollbar := len(lines) > height && width > 12
 	contentW := width
 	if showScrollbar {
 		contentW = width - 2
-		lines = m.buildTodoLines(profileName, proj, contentW, compact)
+		lines = m.buildTodoLines(projectName, tr, contentW, compact)
 	}
 
 	total := len(lines)
@@ -1004,7 +1020,6 @@ func (m model) renderTodoList(profileName string, proj *store.Project, width, he
 	visibleLines := make([]string, 0, height)
 	visibleLines = append(visibleLines, lines[scroll:end]...)
 
-	// Pad to height so footer stays anchored at bottom cleanly.
 	for len(visibleLines) < height {
 		visibleLines = append(visibleLines, "")
 	}
@@ -1157,17 +1172,17 @@ func renderDoneItem(td store.Todo, width int, flashed bool) []string {
 	return []string{left}
 }
 
-func (m model) renderOtherProjectsLine(prof *store.Profile, active *store.Project, width int) string {
-	if prof == nil || len(prof.Projects) <= 1 {
+func (m model) renderOtherTracksLine(proj *store.Project, active *store.Track, width int) string {
+	if proj == nil || len(proj.Tracks) <= 1 {
 		return ""
 	}
 	var items []string
-	for _, p := range prof.Projects {
-		if active != nil && p.Name == active.Name {
+	for _, tr := range proj.Tracks {
+		if active != nil && tr.Name == active.Name {
 			continue
 		}
-		_, _, _, done := p.Counts()
-		items = append(items, fmt.Sprintf("%s %d/%d", p.Name, done, len(p.Todos)))
+		_, _, _, done := tr.Counts()
+		items = append(items, fmt.Sprintf("%s %d/%d", tr.Name, done, len(tr.Todos)))
 	}
 	if len(items) == 0 {
 		return ""

@@ -15,7 +15,7 @@ import (
 const (
 	protocolVersion = "2024-11-05"
 	serverName      = "pace"
-	serverVersion   = "0.2.0"
+	serverVersion   = "0.3.0"
 )
 
 type rpcRequest struct {
@@ -118,27 +118,27 @@ func listTools() []toolDef {
 	return []toolDef{
 		{
 			Name:        "pace_status",
-			Description: "Inspect the current pace board. Omit target to list all profiles/projects, or pass profile/project to view its todos.",
+			Description: "Inspect the current pace board (Project -> Track -> Todos). Omit target to list all projects/tracks, or pass project/track to view its todos.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"target": map[string]any{
 						"type":        "string",
-						"description": "Optional profile/project target (e.g. work/api).",
+						"description": "Optional project/track target (e.g. kit/settings-redesign).",
 					},
 				},
 			},
 		},
 		{
 			Name:        "pace_plan",
-			Description: "Bulk-add todo titles to a profile/project (auto-creating them if needed). Supports optional status prefixes: [x] done, [~] doing, [!] blocked.",
+			Description: "Bulk-add todo titles to a project/track (auto-creating them if needed). Supports optional status prefixes: [x] done, [~] doing, [!] blocked.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"titles"},
 				"properties": map[string]any{
 					"target": map[string]any{
 						"type":        "string",
-						"description": "Target profile/project (e.g. personal/pace). Optional if bound or active.",
+						"description": "Target project/track (e.g. kit/release-0.7.0). Optional if bound or active.",
 					},
 					"titles": map[string]any{
 						"type":        "array",
@@ -151,14 +151,14 @@ func listTools() []toolDef {
 					},
 					"replace": map[string]any{
 						"type":        "boolean",
-						"description": "Replace existing todos in the project.",
+						"description": "Replace existing todos in the track.",
 					},
 				},
 			},
 		},
 		{
 			Name:        "pace_update",
-			Description: "Update todos in a project. Actions: next (finish current doing & start next todo), add, doing, block, done, todo, rename, rm, clear_done.",
+			Description: "Update todos in a track. Actions: next (finish current doing & start next todo), add, doing, block, done, todo, rename, rm, clear_done.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"action"},
@@ -169,7 +169,7 @@ func listTools() []toolDef {
 					},
 					"target": map[string]any{
 						"type":        "string",
-						"description": "Optional profile/project target.",
+						"description": "Optional project/track target.",
 					},
 					"ids": map[string]any{
 						"type":        "array",
@@ -244,9 +244,16 @@ func handleToolCall(st *store.Store, id json.RawMessage, rawParams json.RawMessa
 	}
 }
 
+func envTarget() string {
+	if v := strings.TrimSpace(os.Getenv("PACE_TRACK")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("PACE_PROJECT"))
+}
+
 func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string, error) {
 	cwd, _ := os.Getwd()
-	envTarget := strings.TrimSpace(os.Getenv("PACE_PROJECT"))
+	envT := envTarget()
 
 	switch name {
 	case "pace_status":
@@ -259,26 +266,26 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 			return "", err
 		}
 		if strings.TrimSpace(args.Target) != "" {
-			prof, proj, err := s.ResolveTarget(args.Target, envTarget, cwd)
+			proj, track, err := s.ResolveTarget(args.Target, envT, cwd)
 			if err != nil {
 				return "", err
 			}
-			return s.FormatCompact(prof, proj), nil
+			return s.FormatCompact(proj, track), nil
 		}
-		if len(s.Profiles) == 0 {
-			return "(no profiles yet)", nil
+		if len(s.Projects) == 0 {
+			return "(no projects yet)", nil
 		}
 		var b strings.Builder
-		for _, prof := range s.Profiles {
-			fmt.Fprintf(&b, "%s/\n", prof.Name)
-			for _, proj := range prof.Projects {
-				_, _, _, done := proj.Counts()
-				fmt.Fprintf(&b, "  %s (%d/%d)\n", proj.Name, done, len(proj.Todos))
+		for _, proj := range s.Projects {
+			fmt.Fprintf(&b, "%s/\n", proj.Name)
+			for _, tr := range proj.Tracks {
+				_, _, _, done := tr.Counts()
+				fmt.Fprintf(&b, "  %s (%d/%d)\n", tr.Name, done, len(tr.Todos))
 			}
 		}
-		if s.ActiveProfile != "" && s.ActiveProject != "" {
+		if s.ActiveProject != "" && s.ActiveTrack != "" {
 			b.WriteString("\n")
-			b.WriteString(s.FormatCompact(s.ActiveProfile, s.ActiveProject))
+			b.WriteString(s.FormatCompact(s.ActiveProject, s.ActiveTrack))
 		}
 		return b.String(), nil
 
@@ -292,20 +299,20 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "", err
 		}
-		var prof, proj string
+		var proj, track string
 		updated, err := st.Update(func(s *store.State) error {
 			var err error
-			prof, proj, err = s.ResolveTarget(args.Target, envTarget, cwd)
+			proj, track, err = s.ResolveTarget(args.Target, envT, cwd)
 			if err != nil {
 				return err
 			}
-			_, err = s.AddTodos(prof, proj, args.Titles, args.StartFirst, args.Replace)
+			_, err = s.AddTodos(proj, track, args.Titles, args.StartFirst, args.Replace)
 			return err
 		})
 		if err != nil {
 			return "", err
 		}
-		return updated.FormatOneLine(prof, proj), nil
+		return updated.FormatOneLine(proj, track), nil
 
 	case "pace_update":
 		var args struct {
@@ -319,35 +326,35 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "", err
 		}
-		var prof, proj string
+		var proj, track string
 		updated, err := st.Update(func(s *store.State) error {
 			var err error
-			prof, proj, err = s.ResolveTarget(args.Target, envTarget, cwd)
+			proj, track, err = s.ResolveTarget(args.Target, envT, cwd)
 			if err != nil {
 				return err
 			}
 			switch args.Action {
 			case "next":
-				_, _, err = s.AdvanceNext(prof, proj)
+				_, _, err = s.AdvanceNext(proj, track)
 			case "add":
-				_, err = s.AddTodos(prof, proj, []string{args.Title}, false, false)
+				_, err = s.AddTodos(proj, track, []string{args.Title}, false, false)
 			case "doing":
-				_, _, err = s.SetStatus(prof, proj, args.IDs, store.StatusDoing, false)
+				_, _, err = s.SetStatus(proj, track, args.IDs, store.StatusDoing, false)
 			case "block":
-				_, err = s.BlockTodos(prof, proj, args.IDs, args.Reason)
+				_, err = s.BlockTodos(proj, track, args.IDs, args.Reason)
 			case "done":
-				_, _, err = s.SetStatus(prof, proj, args.IDs, store.StatusDone, args.AdvanceNext)
+				_, _, err = s.SetStatus(proj, track, args.IDs, store.StatusDone, args.AdvanceNext)
 			case "todo":
-				_, _, err = s.SetStatus(prof, proj, args.IDs, store.StatusTodo, false)
+				_, _, err = s.SetStatus(proj, track, args.IDs, store.StatusTodo, false)
 			case "rename":
 				if len(args.IDs) == 0 {
 					return fmt.Errorf("rename requires ids[0]")
 				}
-				_, err = s.RenameTodo(prof, proj, args.IDs[0], args.Title)
+				_, err = s.RenameTodo(proj, track, args.IDs[0], args.Title)
 			case "rm":
-				_, err = s.RemoveTodos(prof, proj, args.IDs)
+				_, err = s.RemoveTodos(proj, track, args.IDs)
 			case "clear_done":
-				_, err = s.ClearTodos(prof, proj, true)
+				_, err = s.ClearTodos(proj, track, true)
 			default:
 				return fmt.Errorf("unsupported action %q", args.Action)
 			}
@@ -356,7 +363,7 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 		if err != nil {
 			return "", err
 		}
-		return updated.FormatOneLine(prof, proj), nil
+		return updated.FormatOneLine(proj, track), nil
 
 	case "pace_open":
 		var args struct {

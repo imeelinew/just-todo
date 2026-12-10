@@ -12,13 +12,13 @@ import (
 
 func TestTUIRenderNarrowAndWide(t *testing.T) {
 	s := store.NewEmptyState()
-	_, _ = s.AddTodos("personal", "pace", []string{
+	_, _ = s.AddTodos("kit", "settings-redesign", []string{
 		"[x] Design store",
 		"[~] Build CLI",
 		"Build TUI",
 		"Deploy prod",
 	}, true, false)
-	_, _ = s.BlockTodos("personal", "pace", []int{4}, "等待发布确认")
+	_, _ = s.BlockTodos("kit", "settings-redesign", []int{4}, "等待发布确认")
 	_, _ = s.AddTodos("work", "api", []string{"Fix auth"}, false, false)
 
 	m := model{
@@ -34,7 +34,7 @@ func TestTUIRenderNarrowAndWide(t *testing.T) {
 		t.Fatalf("unexpected narrow render:\n%s", narrow)
 	}
 
-	m.selectByName("personal", "pace")
+	m.selectByName("kit", "settings-redesign")
 	m.width = 100
 	m.height = 24
 	wide := m.View()
@@ -43,20 +43,20 @@ func TestTUIRenderNarrowAndWide(t *testing.T) {
 	}
 }
 
-func TestTUILocalBindingDoesNotJumpOnOtherRepoUpdates(t *testing.T) {
+func TestTUILocalProjectFollowsNewTracksAndIgnoresOtherRepos(t *testing.T) {
 	s := store.NewEmptyState()
+	_, _ = s.AddTodos("kit", "settings-redesign", []string{"[~] 重构设置页"}, true, false)
+	_, _ = s.BindDir("/tmp/repo-kit", "kit", "settings-redesign")
+	// Another repo becomes globally active
 	_, _ = s.AddTodos("work", "miniapp", []string{"[~] 联调小程序"}, true, false)
 	_, _ = s.BindDir("/tmp/repo-miniapp", "work", "miniapp")
-	// Later, another repo becomes globally active
-	_, _ = s.AddTodos("personal", "pace", []string{"[~] 写看板"}, true, false)
-	_, _ = s.BindDir("/tmp/repo-pace", "personal", "pace")
 
-	// Open TUI inside /tmp/repo-miniapp/src
+	// Open TUI inside /tmp/repo-kit/Sources
 	m := model{
-		cwd:     "/tmp/repo-miniapp/src",
+		cwd:     "/tmp/repo-kit/Sources",
 		state:   s,
 		lastSeq: s.LastEvent.Seq,
-		width:   50,
+		width:   60,
 		height:  20,
 	}
 	m.initFollowTarget()
@@ -64,33 +64,33 @@ func TestTUILocalBindingDoesNotJumpOnOtherRepoUpdates(t *testing.T) {
 	if m.mode != followLocal {
 		t.Fatalf("expected followLocal mode, got %v", m.mode)
 	}
-	prof, proj := m.currentSelection()
-	if prof == nil || proj == nil || prof.Name != "work" || proj.Name != "miniapp" {
-		t.Fatalf("expected work/miniapp, got %v/%v", prof, proj)
-	}
-	if !strings.Contains(m.View(), "LOCAL") || !strings.Contains(m.View(), "miniapp") {
-		t.Fatalf("expected LOCAL badge and miniapp in view:\n%s", m.View())
+	proj, tr := m.currentSelection()
+	if proj == nil || tr == nil || proj.Name != "kit" || tr.Name != "settings-redesign" {
+		t.Fatalf("expected kit/settings-redesign, got %v/%v", proj, tr)
 	}
 
-	// Simulate an agent in personal/pace mutating state
-	_, _ = s.AddTodos("personal", "pace", []string{"另一个仓库的新任务"}, false, false)
+	// Unrelated repo updates -> pane must NOT jump or flash
+	_, _ = s.AddTodos("work", "miniapp", []string{"另一个仓库的新任务"}, false, false)
 	nextModel, _ := m.Update(stateReloadMsg{state: s})
 	updated := nextModel.(model)
-
-	prof, proj = updated.currentSelection()
-	if prof.Name != "work" || proj.Name != "miniapp" {
-		t.Fatalf("pane jumped away to %s/%s on unrelated repo event", prof.Name, proj.Name)
+	proj, tr = updated.currentSelection()
+	if proj.Name != "kit" || tr.Name != "settings-redesign" {
+		t.Fatalf("pane jumped away to %s/%s on unrelated repo event", proj.Name, tr.Name)
 	}
 	if updated.flashActive {
 		t.Fatalf("pane should not flash for unrelated repo event")
 	}
 
-	// Now simulate an agent updating work/miniapp itself -> should flash!
-	_, _ = s.AddTodos("work", "miniapp", []string{"本仓库新任务"}, false, false)
+	// New track created inside the SAME project `kit` -> pane auto-follows kit/v0.8 and flashes!
+	_, _ = s.AddTodos("kit", "v0.8", []string{"[~] 准备 0.8 发版"}, true, false)
 	nextModel, _ = updated.Update(stateReloadMsg{state: s})
 	updated = nextModel.(model)
+	proj, tr = updated.currentSelection()
+	if proj.Name != "kit" || tr.Name != "v0.8" {
+		t.Fatalf("expected auto-follow to kit/v0.8, got %s/%s", proj.Name, tr.Name)
+	}
 	if !updated.flashActive {
-		t.Fatalf("expected flash when bound project itself updates")
+		t.Fatalf("expected flash when new track in bound project updates")
 	}
 }
 
@@ -123,20 +123,17 @@ func TestMouseWheelScrollAndClamping(t *testing.T) {
 	}
 	m.initFollowTarget()
 
-	// At scroll=0, active task and scrollbar thumb must both appear
 	viewTop := m.View()
 	if !strings.Contains(viewTop, "Active task at top") || !strings.Contains(viewTop, "┃") {
 		t.Fatalf("expected top active task and scrollbar:\n%s", viewTop)
 	}
 
-	// Wheel down moves by lazygit default (2 lines)
 	nextM, _ := m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
 	m = nextM.(model)
 	if m.scroll != mouseScrollLines {
 		t.Fatalf("expected scroll=%d after wheel down, got %d", mouseScrollLines, m.scroll)
 	}
 
-	// Repeated wheel down clamps tightly to maxScroll (no overshoot)
 	maxS := m.maxScroll()
 	for i := 0; i < 40; i++ {
 		nextM, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
@@ -146,7 +143,6 @@ func TestMouseWheelScrollAndClamping(t *testing.T) {
 		t.Fatalf("expected scroll clamped at maxScroll=%d, got %d", maxS, m.scroll)
 	}
 
-	// Single wheel up responds immediately from bottom
 	nextM, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
 	m = nextM.(model)
 	if m.scroll != maxS-mouseScrollLines {
