@@ -64,7 +64,7 @@ pace status --json
 
 Supported inline prefixes in `pace plan`: `[x]`/`[X]`/`✓` (done), `[~]`/`[>]`/`●` (doing), `[!]`/`▲` (blocked), `[ ]`/`○` (todo).
 
-Target resolution order: explicit `project/track` (or `-t`), `PACE_TRACK` (or `PACE_PROJECT`), longest-matching directory binding from `--bind`, then the last active track. `--bind` resolves to the nearest ancestor `.git` root and binds it to the **project**, so parallel repos stay isolated while new tracks in the same repo auto-follow.
+Target resolution order: explicit `project/track` (or `-t`), `PACE_TRACK`, longest-matching directory binding from `--bind`, then the last active track. `--bind` resolves to the nearest ancestor `.git` root and binds it to the **project**, so parallel repos stay isolated while new tracks in the same repo auto-follow.
 
 ## TUI Modes & Keys
 
@@ -72,7 +72,7 @@ Run `pace` with no arguments to open the read-only live HUD. It adapts automatic
 
 ### Follow Modes
 
-- `● LOCAL` — Locked to the current working directory's bound project (or `PACE_TRACK`/`PACE_PROJECT`). Follows active tracks inside this project and ignores updates from other repos.
+- `● LOCAL` — Locked to the current working directory's bound project (or `PACE_TRACK`). Follows active tracks inside this project and ignores updates from other repos.
 - `● LIVE` — Follows the latest agent update across all projects and tracks.
 - `○ PINNED` — Fixed on a manually browsed project/track.
 
@@ -114,6 +114,6 @@ Example MCP client config:
 
 ## Storage & Environment
 
-- `~/.pace/state.json` — Global JSON state (v2, auto-migrates v1 files transparently; updated atomically via temp file + rename under `~/.pace/state.lock`).
+- `~/.pace/state.json` — Global JSON state (updated atomically via temp file + rename under `~/.pace/state.lock`).
 - `PACE_HOME` — Override the state directory (default `~/.pace`).
-- `PACE_TRACK` / `PACE_PROJECT` — Default `project/track` (or `project`) target for CLI commands, MCP calls, and TUI `LOCAL` mode.
+- `PACE_TRACK` — Default `project/track` (or `project`) target for CLI commands, MCP calls, and TUI `LOCAL` mode.

@@ -245,10 +245,7 @@ func handleToolCall(st *store.Store, id json.RawMessage, rawParams json.RawMessa
 }
 
 func envTarget() string {
-	if v := strings.TrimSpace(os.Getenv("PACE_TRACK")); v != "" {
-		return v
-	}
-	return strings.TrimSpace(os.Getenv("PACE_PROJECT"))
+	return strings.TrimSpace(os.Getenv("PACE_TRACK"))
 }
 
 func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string, error) {

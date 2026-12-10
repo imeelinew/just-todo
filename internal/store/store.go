@@ -56,33 +56,9 @@ type State struct {
 	Version       int               `json:"version"`
 	ActiveProject string            `json:"active_project,omitempty"`
 	ActiveTrack   string            `json:"active_track,omitempty"`
-	Bindings      map[string]string `json:"bindings,omitempty"` // absDir -> "project" or "project/track"
+	Bindings      map[string]string `json:"bindings,omitempty"` // absDir -> project
 	Projects      []Project         `json:"projects"`
 	LastEvent     *Event            `json:"last_event,omitempty"`
-}
-
-// v1 legacy types for transparent auto-migration from Profile -> Project -> Todos.
-type v1Event struct {
-	Seq     int64  `json:"seq"`
-	Profile string `json:"profile"`
-	Project string `json:"project"`
-	TodoID  int    `json:"todo_id,omitempty"`
-	Action  string `json:"action"`
-	At      int64  `json:"at"`
-}
-
-type v1Profile struct {
-	Name     string  `json:"name"`
-	Projects []Track `json:"projects"`
-}
-
-type v1State struct {
-	Version       int               `json:"version"`
-	ActiveProfile string            `json:"active_profile,omitempty"`
-	ActiveProject string            `json:"active_project,omitempty"`
-	Bindings      map[string]string `json:"bindings,omitempty"`
-	Profiles      []v1Profile       `json:"profiles"`
-	LastEvent     *v1Event          `json:"last_event,omitempty"`
 }
 
 type Store struct {
@@ -156,49 +132,6 @@ func unlock(f *os.File) {
 	_ = f.Close()
 }
 
-func migrateV1(raw []byte) (*State, error) {
-	var old v1State
-	if err := json.Unmarshal(raw, &old); err != nil {
-		return nil, err
-	}
-	st := &State{
-		Version:       CurrentVersion,
-		ActiveProject: old.ActiveProfile,
-		ActiveTrack:   old.ActiveProject,
-		Bindings:      old.Bindings,
-		Projects:      make([]Project, 0, len(old.Profiles)),
-	}
-	for _, prof := range old.Profiles {
-		proj := Project{
-			Name:   prof.Name,
-			Tracks: prof.Projects,
-		}
-		// Pick the most recently updated track as the project's ActiveTrack.
-		var latestAt int64 = -1
-		for _, tr := range proj.Tracks {
-			if tr.UpdatedAt >= latestAt {
-				latestAt = tr.UpdatedAt
-				proj.ActiveTrack = tr.Name
-			}
-		}
-		if prof.Name == old.ActiveProfile && old.ActiveProject != "" {
-			proj.ActiveTrack = old.ActiveProject
-		}
-		st.Projects = append(st.Projects, proj)
-	}
-	if old.LastEvent != nil {
-		st.LastEvent = &Event{
-			Seq:     old.LastEvent.Seq,
-			Project: old.LastEvent.Profile,
-			Track:   old.LastEvent.Project,
-			TodoID:  old.LastEvent.TodoID,
-			Action:  old.LastEvent.Action,
-			At:      old.LastEvent.At,
-		}
-	}
-	return st, nil
-}
-
 func (s *Store) readUnlocked() (*State, error) {
 	data, err := os.ReadFile(s.StatePath)
 	if err != nil {
@@ -211,26 +144,9 @@ func (s *Store) readUnlocked() (*State, error) {
 		return NewEmptyState(), nil
 	}
 
-	var probe struct {
-		Version  int             `json:"version"`
-		Profiles json.RawMessage `json:"profiles"`
-	}
-	if err := json.Unmarshal(data, &probe); err != nil {
+	var st State
+	if err := json.Unmarshal(data, &st); err != nil {
 		return nil, fmt.Errorf("parse state json: %w", err)
-	}
-
-	var st *State
-	if probe.Version < 2 && len(probe.Profiles) > 0 {
-		st, err = migrateV1(data)
-		if err != nil {
-			return nil, fmt.Errorf("migrate v1 state: %w", err)
-		}
-	} else {
-		var parsed State
-		if err := json.Unmarshal(data, &parsed); err != nil {
-			return nil, fmt.Errorf("parse state json: %w", err)
-		}
-		st = &parsed
 	}
 
 	st.Version = CurrentVersion
@@ -262,7 +178,7 @@ func (s *Store) readUnlocked() (*State, error) {
 			st.Projects[i].ActiveTrack = st.Projects[i].Tracks[len(st.Projects[i].Tracks)-1].Name
 		}
 	}
-	return st, nil
+	return &st, nil
 }
 
 func (s *Store) writeUnlocked(st *State) error {
@@ -414,34 +330,27 @@ func FindGitRoot(dir string) string {
 	}
 }
 
-// LookupBinding returns the bound project (and optional pinned track, if legacy "project/track" format)
-// for the longest matching ancestor directory of cwd.
-func (st *State) LookupBinding(cwd string) (project, track string, ok bool) {
+// LookupBinding returns the bound project for the longest matching ancestor directory of cwd.
+func (st *State) LookupBinding(cwd string) (project string, ok bool) {
 	if cwd == "" || len(st.Bindings) == 0 {
-		return "", "", false
+		return "", false
 	}
 	cleanCwd := filepath.Clean(cwd)
 	bestLen := -1
-	bestTarget := ""
-	for dir, target := range st.Bindings {
+	bestProject := ""
+	for dir, proj := range st.Bindings {
 		cleanDir := filepath.Clean(dir)
 		if cleanCwd == cleanDir || strings.HasPrefix(cleanCwd, cleanDir+string(os.PathSeparator)) {
 			if len(cleanDir) > bestLen {
 				bestLen = len(cleanDir)
-				bestTarget = strings.TrimSpace(target)
+				bestProject = strings.TrimSpace(proj)
 			}
 		}
 	}
-	if bestTarget == "" {
-		return "", "", false
+	if bestProject == "" || strings.Contains(bestProject, "/") {
+		return "", false
 	}
-	if p, tr, isPair := ParseTargetPair(bestTarget); isPair {
-		return p, tr, true
-	}
-	if !strings.Contains(bestTarget, "/") {
-		return bestTarget, "", true
-	}
-	return "", "", false
+	return bestProject, true
 }
 
 // DefaultTrackForProject returns the project's active track (or latest track if unset).
@@ -475,7 +384,7 @@ func (st *State) ResolveTarget(explicit, envTarget, cwd string) (project, track 
 			return "", "", fmt.Errorf("invalid target %q: expected project/track", explicit)
 		}
 		// Single name: treat as track under bound or active project, or unique existing track.
-		if bp, _, ok := st.LookupBinding(cwd); ok {
+		if bp, ok := st.LookupBinding(cwd); ok {
 			return bp, explicit, nil
 		}
 		if st.ActiveProject != "" {
@@ -507,10 +416,7 @@ func (st *State) ResolveTarget(explicit, envTarget, cwd string) (project, track 
 		return "", "", fmt.Errorf("invalid PACE_TRACK %q: expected project/track", envTarget)
 	}
 
-	if bp, btr, ok := st.LookupBinding(cwd); ok {
-		if btr != "" {
-			return bp, btr, nil
-		}
+	if bp, ok := st.LookupBinding(cwd); ok {
 		if tr := st.DefaultTrackForProject(bp); tr != "" {
 			return bp, tr, nil
 		}
@@ -977,9 +883,8 @@ func (st *State) RemoveProject(projectName string) error {
 		return fmt.Errorf("project %q not found", projectName)
 	}
 	st.Projects = append(st.Projects[:idx], st.Projects[idx+1:]...)
-	prefix := projectName + "/"
 	for dir, bound := range st.Bindings {
-		if bound == projectName || strings.HasPrefix(bound, prefix) {
+		if bound == projectName {
 			delete(st.Bindings, dir)
 		}
 	}

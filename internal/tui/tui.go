@@ -177,10 +177,7 @@ var (
 )
 
 func envTarget() string {
-	if v := strings.TrimSpace(os.Getenv("PACE_TRACK")); v != "" {
-		return v
-	}
-	return strings.TrimSpace(os.Getenv("PACE_PROJECT"))
+	return strings.TrimSpace(os.Getenv("PACE_TRACK"))
 }
 
 func Run(st *store.Store) error {
@@ -483,12 +480,7 @@ func (m *model) resolveLocalBinding() (project, track string, ok bool) {
 		}
 	}
 	if m.cwd != "" {
-		if p, tr, found := m.state.LookupBinding(m.cwd); found {
-			if tr != "" {
-				if _, ftr := m.state.FindTrack(p, tr); ftr != nil {
-					return p, tr, true
-				}
-			}
+		if p, found := m.state.LookupBinding(m.cwd); found {
 			if proj := m.state.FindProject(p); proj != nil {
 				return proj.Name, "", true
 			}

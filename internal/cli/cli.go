@@ -100,15 +100,13 @@ func (p *parsedArgs) hasBool(names ...string) bool {
 
 func targetFlags() map[string]bool {
 	return map[string]bool{
-		"t":       true,
-		"track":   true,
-		"p":       true,
-		"project": true,
+		"t":     true,
+		"track": true,
 	}
 }
 
 func (p *parsedArgs) targetFlag() string {
-	return p.flagVal("t", "track", "p", "project")
+	return p.flagVal("t", "track")
 }
 
 func printWriteOutput(w io.Writer, st *store.State, proj, track string, verbose bool) {
@@ -189,10 +187,7 @@ func currentCwd() string {
 }
 
 func envTarget() string {
-	if v := strings.TrimSpace(os.Getenv("PACE_TRACK")); v != "" {
-		return v
-	}
-	return strings.TrimSpace(os.Getenv("PACE_PROJECT"))
+	return strings.TrimSpace(os.Getenv("PACE_TRACK"))
 }
 
 func looksLikeTargetPair(s string) bool {
@@ -660,24 +655,14 @@ func cmdRemoveProject(st *store.Store, args []string, stdout io.Writer) error {
 	if len(pa.pos) == 0 {
 		return errors.New("usage: pace rm-project <project>")
 	}
-	target := strings.TrimSpace(pa.pos[0])
-	if proj, track, ok := store.ParseTargetPair(target); ok {
-		_, err = st.Update(func(s *store.State) error {
-			return s.RemoveTrack(proj, track)
-		})
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "removed track %s/%s\n", proj, track)
-		return nil
-	}
+	proj := strings.TrimSpace(pa.pos[0])
 	_, err = st.Update(func(s *store.State) error {
-		return s.RemoveProject(target)
+		return s.RemoveProject(proj)
 	})
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "removed project %s\n", target)
+	fmt.Fprintf(stdout, "removed project %s\n", proj)
 	return nil
 }
 
