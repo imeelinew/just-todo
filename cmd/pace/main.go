@@ -4,23 +4,23 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/imeelinew/just-todo/internal/cli"
-	"github.com/imeelinew/just-todo/internal/mcp"
-	"github.com/imeelinew/just-todo/internal/store"
-	"github.com/imeelinew/just-todo/internal/tui"
+	"github.com/imeelinew/pace/internal/cli"
+	"github.com/imeelinew/pace/internal/mcp"
+	"github.com/imeelinew/pace/internal/store"
+	"github.com/imeelinew/pace/internal/tui"
 )
 
 func main() {
 	st, err := store.Open("")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "jt: %v\n", err)
+		fmt.Fprintf(os.Stderr, "pace: %v\n", err)
 		os.Exit(1)
 	}
 
 	args := os.Args[1:]
 	if len(args) == 0 {
 		if err := tui.Run(st); err != nil {
-			fmt.Fprintf(os.Stderr, "jt: %v\n", err)
+			fmt.Fprintf(os.Stderr, "pace: %v\n", err)
 			os.Exit(1)
 		}
 		return
@@ -28,7 +28,7 @@ func main() {
 
 	if args[0] == "mcp" {
 		if err := mcp.ServeStdio(st, os.Stdin, os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "jt mcp: %v\n", err)
+			fmt.Fprintf(os.Stderr, "pace mcp: %v\n", err)
 			os.Exit(1)
 		}
 		return

@@ -8,13 +8,13 @@ import (
 	"os"
 	"strings"
 
-	"github.com/imeelinew/just-todo/internal/rex"
-	"github.com/imeelinew/just-todo/internal/store"
+	"github.com/imeelinew/pace/internal/rex"
+	"github.com/imeelinew/pace/internal/store"
 )
 
 const (
 	protocolVersion = "2024-11-05"
-	serverName      = "just-todo"
+	serverName      = "pace"
 	serverVersion   = "0.2.0"
 )
 
@@ -117,8 +117,8 @@ func handleRequest(st *store.Store, req rpcRequest) rpcResponse {
 func listTools() []toolDef {
 	return []toolDef{
 		{
-			Name:        "jt_status",
-			Description: "Inspect the current just-todo board. Omit target to list all profiles/projects, or pass profile/project to view its todos.",
+			Name:        "pace_status",
+			Description: "Inspect the current pace board. Omit target to list all profiles/projects, or pass profile/project to view its todos.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -130,7 +130,7 @@ func listTools() []toolDef {
 			},
 		},
 		{
-			Name:        "jt_plan",
+			Name:        "pace_plan",
 			Description: "Bulk-add todo titles to a profile/project (auto-creating them if needed). Supports optional status prefixes: [x] done, [~] doing, [!] blocked.",
 			InputSchema: map[string]any{
 				"type":     "object",
@@ -138,7 +138,7 @@ func listTools() []toolDef {
 				"properties": map[string]any{
 					"target": map[string]any{
 						"type":        "string",
-						"description": "Target profile/project (e.g. personal/just-todo). Optional if bound or active.",
+						"description": "Target profile/project (e.g. personal/pace). Optional if bound or active.",
 					},
 					"titles": map[string]any{
 						"type":        "array",
@@ -157,7 +157,7 @@ func listTools() []toolDef {
 			},
 		},
 		{
-			Name:        "jt_update",
+			Name:        "pace_update",
 			Description: "Update todos in a project. Actions: next (finish current doing & start next todo), add, doing, block, done, todo, rename, rm, clear_done.",
 			InputSchema: map[string]any{
 				"type":     "object",
@@ -192,8 +192,8 @@ func listTools() []toolDef {
 			},
 		},
 		{
-			Name:        "jt_open",
-			Description: "Idempotently open the live just-todo TUI HUD in a Rex side pane beside the current pane.",
+			Name:        "pace_open",
+			Description: "Idempotently open the live pace TUI HUD in a Rex side pane beside the current pane.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -246,10 +246,10 @@ func handleToolCall(st *store.Store, id json.RawMessage, rawParams json.RawMessa
 
 func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string, error) {
 	cwd, _ := os.Getwd()
-	envTarget := strings.TrimSpace(os.Getenv("JT_PROJECT"))
+	envTarget := strings.TrimSpace(os.Getenv("PACE_PROJECT"))
 
 	switch name {
-	case "jt_status":
+	case "pace_status":
 		var args struct {
 			Target string `json:"target"`
 		}
@@ -282,7 +282,7 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 		}
 		return b.String(), nil
 
-	case "jt_plan":
+	case "pace_plan":
 		var args struct {
 			Target     string   `json:"target"`
 			Titles     []string `json:"titles"`
@@ -307,7 +307,7 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 		}
 		return updated.FormatOneLine(prof, proj), nil
 
-	case "jt_update":
+	case "pace_update":
 		var args struct {
 			Action      string `json:"action"`
 			Target      string `json:"target"`
@@ -358,7 +358,7 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 		}
 		return updated.FormatOneLine(prof, proj), nil
 
-	case "jt_open":
+	case "pace_open":
 		var args struct {
 			Direction string `json:"direction"`
 			Ratio     int    `json:"ratio"`

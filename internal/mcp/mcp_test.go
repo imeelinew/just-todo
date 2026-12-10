@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/imeelinew/just-todo/internal/store"
+	"github.com/imeelinew/pace/internal/store"
 )
 
 func TestMCPStdioRoundTrip(t *testing.T) {
@@ -19,9 +19,9 @@ func TestMCPStdioRoundTrip(t *testing.T) {
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"jt_plan","arguments":{"target":"work/demo","titles":["[~] One","Two"],"start_first":true}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"jt_update","arguments":{"action":"block","ids":[2],"reason":"waiting for approval"}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"jt_update","arguments":{"action":"next"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pace_plan","arguments":{"target":"work/demo","titles":["[~] One","Two"],"start_first":true}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"pace_update","arguments":{"action":"block","ids":[2],"reason":"waiting for approval"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"pace_update","arguments":{"action":"next"}}}`,
 	}, "\n") + "\n"
 
 	var out bytes.Buffer

@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/imeelinew/just-todo/internal/rex"
-	"github.com/imeelinew/just-todo/internal/skill"
-	"github.com/imeelinew/just-todo/internal/store"
+	"github.com/imeelinew/pace/internal/rex"
+	"github.com/imeelinew/pace/internal/skill"
+	"github.com/imeelinew/pace/internal/store"
 )
 
 const Version = "0.2.0"
@@ -120,7 +120,7 @@ func Run(st *store.Store, args []string, stdout, stderr io.Writer) int {
 		printHelp(stdout)
 		return 0
 	case "version", "-v", "--version":
-		fmt.Fprintf(stdout, "jt %s\n", Version)
+		fmt.Fprintf(stdout, "pace %s\n", Version)
 		return 0
 	case "open":
 		err = cmdOpen(rest, stdout)
@@ -157,11 +157,11 @@ func Run(st *store.Store, args []string, stdout, stderr io.Writer) int {
 	case "skill":
 		err = cmdSkill(rest, stdout)
 	default:
-		err = fmt.Errorf("unknown command %q (run `jt help`)", cmd)
+		err = fmt.Errorf("unknown command %q (run `pace help`)", cmd)
 	}
 
 	if err != nil {
-		fmt.Fprintf(stderr, "jt: %v\n", err)
+		fmt.Fprintf(stderr, "pace: %v\n", err)
 		return 1
 	}
 	return 0
@@ -176,7 +176,7 @@ func currentCwd() string {
 }
 
 func envProject() string {
-	return strings.TrimSpace(os.Getenv("JT_PROJECT"))
+	return strings.TrimSpace(os.Getenv("PACE_PROJECT"))
 }
 
 func looksLikeTargetPair(s string) bool {
@@ -250,7 +250,7 @@ func cmdUse(st *store.Store, args []string, stdout io.Writer) error {
 		return err
 	}
 	if len(pa.pos) == 0 {
-		return errors.New("usage: jt use <profile>/<project> [--bind] [-v]")
+		return errors.New("usage: pace use <profile>/<project> [--bind] [-v]")
 	}
 	target := pa.pos[0]
 	bind := pa.hasBool("bind", "b")
@@ -299,7 +299,7 @@ func cmdPlan(st *store.Store, args []string, stdout io.Writer) error {
 		pos = pos[1:]
 	}
 	if len(pos) == 0 {
-		return errors.New("usage: jt plan [profile/project] \"[x] Done\" \"[~] Doing\" \"Next\" [--start] [--replace] [--bind] [--open] [-v]")
+		return errors.New("usage: pace plan [profile/project] \"[x] Done\" \"[~] Doing\" \"Next\" [--start] [--replace] [--bind] [--open] [-v]")
 	}
 
 	startFirst := pa.hasBool("start", "s")
@@ -351,7 +351,7 @@ func cmdAdd(st *store.Store, args []string, stdout io.Writer) error {
 		pos = pos[1:]
 	}
 	if len(pos) == 0 {
-		return errors.New("usage: jt add [profile/project] \"Task title\" [--doing] [--bind] [-v]")
+		return errors.New("usage: pace add [profile/project] \"Task title\" [--doing] [--bind] [-v]")
 	}
 
 	doing := pa.hasBool("doing", "start", "s")
@@ -419,7 +419,7 @@ func cmdBlock(st *store.Store, args []string, stdout io.Writer) error {
 		}
 	}
 	if len(ids) == 0 {
-		return errors.New("usage: jt block <id...> [reason] [-p profile/project] [-v]")
+		return errors.New("usage: pace block <id...> [reason] [-p profile/project] [-v]")
 	}
 	if reason == "" && len(tail) > 0 {
 		reason = strings.Join(tail, " ")
@@ -465,7 +465,7 @@ func cmdSetStatus(st *store.Store, args []string, status store.Status, stdout io
 		return cmdNext(st, args, stdout)
 	}
 	if len(pos) == 0 {
-		return fmt.Errorf("usage: jt %s <id...> [-p profile/project] [-v]", status)
+		return fmt.Errorf("usage: pace %s <id...> [-p profile/project] [-v]", status)
 	}
 	ids, err := parseIDs(pos)
 	if err != nil {
@@ -537,7 +537,7 @@ func cmdRename(st *store.Store, args []string, stdout io.Writer) error {
 		pos = pos[1:]
 	}
 	if len(pos) < 2 {
-		return errors.New("usage: jt rename <id> \"New title\" [-p profile/project] [-v]")
+		return errors.New("usage: pace rename <id> \"New title\" [-p profile/project] [-v]")
 	}
 	id, ok := parseSingleID(pos[0])
 	if !ok {
@@ -579,7 +579,7 @@ func cmdRemove(st *store.Store, args []string, stdout io.Writer) error {
 		pos = pos[1:]
 	}
 	if len(pos) == 0 {
-		return errors.New("usage: jt rm <id...> [-p profile/project] [-v]")
+		return errors.New("usage: pace rm <id...> [-p profile/project] [-v]")
 	}
 	ids, err := parseIDs(pos)
 	if err != nil {
@@ -643,7 +643,7 @@ func cmdRemoveProject(st *store.Store, args []string, stdout io.Writer) error {
 		return err
 	}
 	if len(pa.pos) == 0 {
-		return errors.New("usage: jt rm-project <profile>/<project>")
+		return errors.New("usage: pace rm-project <profile>/<project>")
 	}
 	prof, proj, ok := store.ParseTargetPair(pa.pos[0])
 	if !ok {
@@ -665,7 +665,7 @@ func cmdRemoveProfile(st *store.Store, args []string, stdout io.Writer) error {
 		return err
 	}
 	if len(pa.pos) == 0 {
-		return errors.New("usage: jt rm-profile <profile>")
+		return errors.New("usage: pace rm-profile <profile>")
 	}
 	prof := strings.TrimSpace(pa.pos[0])
 	_, err = st.Update(func(s *store.State) error {
@@ -737,7 +737,7 @@ func cmdList(st *store.Store, args []string, stdout io.Writer) error {
 		return nil
 	}
 	if len(s.Profiles) == 0 {
-		fmt.Fprintln(stdout, "(no profiles yet — start with: jt plan personal/app --start \"First task\")")
+		fmt.Fprintln(stdout, "(no profiles yet — start with: pace plan personal/app --start \"First task\")")
 		return nil
 	}
 	for i, prof := range s.Profiles {
@@ -806,7 +806,7 @@ func cmdSkill(args []string, stdout io.Writer) error {
 		fmt.Fprintln(stdout, skill.GlobalRuleSnippet)
 		return nil
 	default:
-		return fmt.Errorf("usage: jt skill [install [--dir PATH] | print | rule]")
+		return fmt.Errorf("usage: pace skill [install [--dir PATH] | print | rule]")
 	}
 }
 
@@ -817,33 +817,33 @@ func writeJSON(w io.Writer, v any) error {
 }
 
 func printHelp(w io.Writer) {
-	fmt.Fprint(w, `just-todo (jt) — agent-native live todo HUD
+	fmt.Fprint(w, `pace — agent-native live task HUD
 
 Usage:
-  jt                                           Open pure-display live TUI
-  jt open [--split right|below] [--ratio 30]   Open HUD in a Rex pane (idempotent)
+  pace                                           Open pure-display live TUI
+  pace open [--split right|below] [--ratio 30]   Open HUD in a Rex pane (idempotent)
 
 Agent Write Commands (1-line summary by default; pass -v for full list):
-  jt plan [profile/project] "[x] Done" "[~] Doing" "[!] Blocked" "Next"
-          [--start] [--replace] [--bind] [--open] [-v]
-  jt add  [profile/project] "Task" [--doing] [--bind] [-v]
-  jt next [-p profile/project] [-v]            Finish current doing & start next todo
-  jt doing <id...> [-p profile/project] [-v]   Mark todo(s) in progress
-  jt block <id...> [reason] [-p target] [-v]   Mark todo(s) blocked (optional reason)
-  jt done  <id...> [--next] [-p target] [-v]   Mark todo(s) done
-  jt todo  <id...> [-p profile/project] [-v]   Reset todo(s) to pending
-  jt rename <id> "New title" [-p target] [-v]  Rename a todo
-  jt rm    <id...> [-p profile/project] [-v]   Remove todo(s)
-  jt clear [--done] [-p profile/project] [-v]  Clear done or all todos
-  jt use   <profile>/<project> [--bind] [-v]   Set active project (bind git root)
-  jt rm-project <profile>/<project>            Delete a project
-  jt rm-profile <profile>                      Delete a profile
+  pace plan [profile/project] "[x] Done" "[~] Doing" "[!] Blocked" "Next"
+            [--start] [--replace] [--bind] [--open] [-v]
+  pace add  [profile/project] "Task" [--doing] [--bind] [-v]
+  pace next [-p profile/project] [-v]            Finish current doing & start next todo
+  pace doing <id...> [-p profile/project] [-v]   Mark todo(s) in progress
+  pace block <id...> [reason] [-p target] [-v]   Mark todo(s) blocked (optional reason)
+  pace done  <id...> [--next] [-p target] [-v]   Mark todo(s) done
+  pace todo  <id...> [-p profile/project] [-v]   Reset todo(s) to pending
+  pace rename <id> "New title" [-p target] [-v]  Rename a todo
+  pace rm    <id...> [-p profile/project] [-v]   Remove todo(s)
+  pace clear [--done] [-p profile/project] [-v]  Clear done or all todos
+  pace use   <profile>/<project> [--bind] [-v]   Set active project (bind git root)
+  pace rm-project <profile>/<project>            Delete a project
+  pace rm-profile <profile>                      Delete a profile
 
 Read & Integration:
-  jt status [-p profile/project] [--json]      Full snapshot of active project
-  jt ls [profile[/project]] [--json]           List all profiles & projects
-  jt skill install [--dir PATH]                Install global agent SKILL.md
-  jt mcp                                       Start stdio MCP server
-  jt version                                   Print version
+  pace status [-p profile/project] [--json]      Full snapshot of active project
+  pace ls [profile[/project]] [--json]           List all profiles & projects
+  pace skill install [--dir PATH]                Install global agent SKILL.md
+  pace mcp                                       Start stdio MCP server
+  pace version                                   Print version
 `)
 }

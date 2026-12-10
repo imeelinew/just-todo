@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/imeelinew/just-todo/internal/store"
+	"github.com/imeelinew/pace/internal/store"
 )
 
 func TestCLIFlow(t *testing.T) {
@@ -25,7 +25,7 @@ func TestCLIFlow(t *testing.T) {
 	}
 
 	// Mixed-state plan prints 1-line summary by default
-	out := run("plan", "personal/just-todo", "[x] Build store", "[~] Build CLI", "Build TUI")
+	out := run("plan", "personal/pace", "[x] Build store", "[~] Build CLI", "Build TUI")
 	if strings.Count(strings.TrimSpace(out), "\n") != 0 {
 		t.Fatalf("expected 1-line write output, got:\n%s", out)
 	}
@@ -59,13 +59,13 @@ func TestCLIFlow(t *testing.T) {
 
 	// Status shows full list
 	out = run("status")
-	if !strings.Contains(out, "[personal/just-todo] 2/4 done") {
+	if !strings.Contains(out, "[personal/pace] 2/4 done") {
 		t.Fatalf("unexpected status output:\n%s", out)
 	}
 
 	// List all
 	out = run("ls")
-	if !strings.Contains(out, "personal/") || !strings.Contains(out, "just-todo") {
+	if !strings.Contains(out, "personal/") || !strings.Contains(out, "pace") {
 		t.Fatalf("unexpected ls output:\n%s", out)
 	}
 }

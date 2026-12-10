@@ -67,14 +67,14 @@ type Store struct {
 }
 
 func DefaultDir() (string, error) {
-	if env := strings.TrimSpace(os.Getenv("JUST_TODO_HOME")); env != "" {
+	if env := strings.TrimSpace(os.Getenv("PACE_HOME")); env != "" {
 		return filepath.Clean(env), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve home dir: %w", err)
 	}
-	return filepath.Join(home, ".just-todo"), nil
+	return filepath.Join(home, ".pace"), nil
 }
 
 func Open(dir string) (*Store, error) {
@@ -380,7 +380,7 @@ func (st *State) ResolveTarget(explicit, envTarget, cwd string) (string, string,
 		if p, pr, ok := ParseTargetPair(envTarget); ok {
 			return p, pr, nil
 		}
-		return "", "", fmt.Errorf("invalid JT_PROJECT %q: expected profile/project", envTarget)
+		return "", "", fmt.Errorf("invalid PACE_PROJECT %q: expected profile/project", envTarget)
 	}
 
 	if p, pr, ok := st.LookupBinding(cwd); ok {
@@ -391,7 +391,7 @@ func (st *State) ResolveTarget(explicit, envTarget, cwd string) (string, string,
 		return st.ActiveProfile, st.ActiveProject, nil
 	}
 
-	return "", "", errors.New("no active project; specify <profile>/<project> (e.g. jt plan work/app \"First task\") or run jt use <profile>/<project>")
+	return "", "", errors.New("no active project; specify <profile>/<project> (e.g. pace plan work/app \"First task\") or run pace use <profile>/<project>")
 }
 
 func (st *State) FindProfile(name string) *Profile {

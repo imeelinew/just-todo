@@ -17,7 +17,7 @@ func TestStoreLifecycleAndConcurrency(t *testing.T) {
 
 	// Mixed-state plan initialization
 	_, err = st.Update(func(s *State) error {
-		added, err := s.AddTodos("personal", "just-todo", []string{
+		added, err := s.AddTodos("personal", "pace", []string{
 			"[x] Design",
 			"[~] Build",
 			"[!] Deploy",
@@ -41,19 +41,19 @@ func TestStoreLifecycleAndConcurrency(t *testing.T) {
 
 	// Block with reason, then clear reason when unblocked
 	_, err = st.Update(func(s *State) error {
-		blocked, err := s.BlockTodos("personal", "just-todo", []int{3}, "等待发布窗口")
+		blocked, err := s.BlockTodos("personal", "pace", []int{3}, "等待发布窗口")
 		if err != nil {
 			return err
 		}
 		if len(blocked) != 1 || blocked[0].Reason != "等待发布窗口" {
 			t.Fatalf("unexpected blocked: %+v", blocked)
 		}
-		oneLine := s.FormatOneLine("personal", "just-todo")
+		oneLine := s.FormatOneLine("personal", "pace")
 		if !strings.Contains(oneLine, "doing #2 Build") || !strings.Contains(oneLine, "blocked #3 Deploy (等待发布窗口)") || !strings.Contains(oneLine, "next #4 Ship") {
 			t.Fatalf("unexpected oneLine: %q", oneLine)
 		}
 		// Unblocking clears reason automatically
-		changed, _, err := s.SetStatus("personal", "just-todo", []int{3}, StatusDoing, false)
+		changed, _, err := s.SetStatus("personal", "pace", []int{3}, StatusDoing, false)
 		if err != nil {
 			return err
 		}
@@ -68,7 +68,7 @@ func TestStoreLifecycleAndConcurrency(t *testing.T) {
 
 	// AdvanceNext completes doing items (#2 and #3) and starts #4
 	_, err = st.Update(func(s *State) error {
-		comp, started, err := s.AdvanceNext("personal", "just-todo")
+		comp, started, err := s.AdvanceNext("personal", "pace")
 		if err != nil {
 			return err
 		}

@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-const BlockLabel = "just-todo"
+const BlockLabel = "pace"
 
 type OpenOptions struct {
 	Direction string // right, left, above, below
@@ -87,7 +87,7 @@ func OpenPane(opts OpenOptions) (*OpenResult, error) {
 	if _, err := exec.LookPath("rex"); err != nil {
 		return &OpenResult{
 			NotInRex: true,
-			Message:  "rex CLI not found; run `jt` manually in a terminal pane",
+			Message:  "rex CLI not found; run `pace` manually in a terminal pane",
 		}, nil
 	}
 
@@ -97,7 +97,7 @@ func OpenPane(opts OpenOptions) (*OpenResult, error) {
 		if rexBlock == "" {
 			return &OpenResult{
 				NotInRex: true,
-				Message:  "not running inside a Rex session; run `jt` manually in a terminal pane",
+				Message:  "not running inside a Rex session; run `pace` manually in a terminal pane",
 			}, nil
 		}
 		return nil, err
@@ -115,11 +115,11 @@ func OpenPane(opts OpenOptions) (*OpenResult, error) {
 	if anchorBlock == "" {
 		return &OpenResult{
 			NotInRex: true,
-			Message:  "no active Rex block detected; run `jt` manually in a terminal pane",
+			Message:  "no active Rex block detected; run `pace` manually in a terminal pane",
 		}, nil
 	}
 
-	// Check if a just-todo pane already exists in the current window.
+	// Check if a pace pane already exists in the current window.
 	if who.WindowID != "" {
 		listArgs := []string{"block", "ls", "--json"}
 		if who.SessionID != "" {
@@ -135,7 +135,7 @@ func OpenPane(opts OpenOptions) (*OpenResult, error) {
 							AlreadyOpen: true,
 							BlockID:     blk.BlockID,
 							WindowID:    blk.WindowID,
-							Message:     "just-todo pane is already open in this Rex window",
+							Message:     "pace pane is already open in this Rex window",
 						}, nil
 					}
 				}
@@ -143,12 +143,12 @@ func OpenPane(opts OpenOptions) (*OpenResult, error) {
 		}
 	}
 
-	jtBin := opts.Binary
-	if jtBin == "" {
+	paceBin := opts.Binary
+	if paceBin == "" {
 		if exe, err := os.Executable(); err == nil && exe != "" {
-			jtBin = exe
+			paceBin = exe
 		} else {
-			jtBin = "jt"
+			paceBin = "pace"
 		}
 	}
 
@@ -165,7 +165,7 @@ func OpenPane(opts OpenOptions) (*OpenResult, error) {
 	if cwd, err := os.Getwd(); err == nil && cwd != "" {
 		splitArgs = append(splitArgs, "-c", cwd)
 	}
-	splitArgs = append(splitArgs, "--", jtBin)
+	splitArgs = append(splitArgs, "--", paceBin)
 
 	out, err := runRex(splitArgs...)
 	if err != nil {
@@ -179,6 +179,6 @@ func OpenPane(opts OpenOptions) (*OpenResult, error) {
 		Opened:   true,
 		BlockID:  res.BlockID,
 		WindowID: res.WindowID,
-		Message:  fmt.Sprintf("opened just-todo HUD pane (%s, %d%%)", opts.Direction, opts.Ratio),
+		Message:  fmt.Sprintf("opened pace HUD pane (%s, %d%%)", opts.Direction, opts.Ratio),
 	}, nil
 }

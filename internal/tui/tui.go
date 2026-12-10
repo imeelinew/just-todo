@@ -12,7 +12,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/imeelinew/just-todo/internal/store"
+	"github.com/imeelinew/pace/internal/store"
 )
 
 const (
@@ -211,7 +211,7 @@ func Run(st *store.Store) error {
 		watcher:   watcher,
 		watchCh:   watchCh,
 		cwd:       cwd,
-		envTarget: strings.TrimSpace(os.Getenv("JT_PROJECT")),
+		envTarget: strings.TrimSpace(os.Getenv("PACE_PROJECT")),
 		state:     initial,
 		loadErr:   err,
 		mode:      followGlobal,
@@ -582,7 +582,7 @@ func (m model) View() string {
 
 func (m model) renderEmpty(w, h int) string {
 	badge := m.followBadge()
-	header := joinLeftRight(styleBrand.Render("JUST-TODO"), badge, w-2)
+	header := joinLeftRight(styleBrand.Render("PACE"), badge, w-2)
 	line := styleDivider.Render(strings.Repeat("─", maxInt(1, w-2)))
 
 	body := lipgloss.JoinVertical(
@@ -590,7 +590,7 @@ func (m model) renderEmpty(w, h int) string {
 		styleProjectTitle.Render("Waiting for agent updates..."),
 		"",
 		styleFooter.Render("Agent quick start:"),
-		styleTodoBullet.Render(`jt plan personal/app --start "First step"`),
+		styleTodoBullet.Render(`pace plan personal/app --start "First step"`),
 	)
 	centered := lipgloss.Place(maxInt(1, w-2), maxInt(1, h-5), lipgloss.Center, lipgloss.Center, body)
 	footer := styleFooter.Render("q quit")
@@ -664,7 +664,7 @@ func (m model) renderWide(w, h int) string {
 	prof, proj := m.currentSelection()
 
 	// Top header bar
-	title := styleBrand.Render("JUST-TODO")
+	title := styleBrand.Render("PACE")
 	if prof != nil && proj != nil {
 		title += styleFooter.Render(fmt.Sprintf("  %s / %s", prof.Name, proj.Name))
 	}

@@ -2,15 +2,15 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-INSTALL_DIR="${JT_INSTALL_DIR:-$HOME/.local/bin}"
+INSTALL_DIR="${PACE_INSTALL_DIR:-$HOME/.local/bin}"
 
 mkdir -p "$INSTALL_DIR"
 
-echo "Building jt..."
+echo "Building pace..."
 (
   cd "$REPO_DIR"
-  go build -trimpath -ldflags="-s -w" -o "$INSTALL_DIR/jt" ./cmd/jt
+  go build -trimpath -ldflags="-s -w" -o "$INSTALL_DIR/pace" ./cmd/pace
 )
 
-echo "Installed: $INSTALL_DIR/jt"
-"$INSTALL_DIR/jt" version
+echo "Installed: $INSTALL_DIR/pace"
+"$INSTALL_DIR/pace" version

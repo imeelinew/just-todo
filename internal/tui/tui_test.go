@@ -4,18 +4,18 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/imeelinew/just-todo/internal/store"
+	"github.com/imeelinew/pace/internal/store"
 )
 
 func TestTUIRenderNarrowAndWide(t *testing.T) {
 	s := store.NewEmptyState()
-	_, _ = s.AddTodos("personal", "just-todo", []string{
+	_, _ = s.AddTodos("personal", "pace", []string{
 		"[x] Design store",
 		"[~] Build CLI",
 		"Build TUI",
 		"Deploy prod",
 	}, true, false)
-	_, _ = s.BlockTodos("personal", "just-todo", []int{4}, "等待发布确认")
+	_, _ = s.BlockTodos("personal", "pace", []int{4}, "等待发布确认")
 	_, _ = s.AddTodos("work", "api", []string{"Fix auth"}, false, false)
 
 	m := model{
@@ -31,11 +31,11 @@ func TestTUIRenderNarrowAndWide(t *testing.T) {
 		t.Fatalf("unexpected narrow render:\n%s", narrow)
 	}
 
-	m.selectByName("personal", "just-todo")
+	m.selectByName("personal", "pace")
 	m.width = 100
 	m.height = 24
 	wide := m.View()
-	if !strings.Contains(wide, "JUST-TODO") || !strings.Contains(wide, "BLOCKED") || !strings.Contains(wide, "等待发布确认") {
+	if !strings.Contains(wide, "PACE") || !strings.Contains(wide, "BLOCKED") || !strings.Contains(wide, "等待发布确认") {
 		t.Fatalf("unexpected wide render:\n%s", wide)
 	}
 }
@@ -45,8 +45,8 @@ func TestTUILocalBindingDoesNotJumpOnOtherRepoUpdates(t *testing.T) {
 	_, _ = s.AddTodos("work", "miniapp", []string{"[~] 联调小程序"}, true, false)
 	_, _ = s.BindDir("/tmp/repo-miniapp", "work", "miniapp")
 	// Later, another repo becomes globally active
-	_, _ = s.AddTodos("personal", "just-todo", []string{"[~] 写看板"}, true, false)
-	_, _ = s.BindDir("/tmp/repo-jt", "personal", "just-todo")
+	_, _ = s.AddTodos("personal", "pace", []string{"[~] 写看板"}, true, false)
+	_, _ = s.BindDir("/tmp/repo-pace", "personal", "pace")
 
 	// Open TUI inside /tmp/repo-miniapp/src
 	m := model{
@@ -69,8 +69,8 @@ func TestTUILocalBindingDoesNotJumpOnOtherRepoUpdates(t *testing.T) {
 		t.Fatalf("expected LOCAL badge and miniapp in view:\n%s", m.View())
 	}
 
-	// Simulate an agent in personal/just-todo mutating state
-	_, _ = s.AddTodos("personal", "just-todo", []string{"另一个仓库的新任务"}, false, false)
+	// Simulate an agent in personal/pace mutating state
+	_, _ = s.AddTodos("personal", "pace", []string{"另一个仓库的新任务"}, false, false)
 	nextModel, _ := m.Update(stateReloadMsg{state: s})
 	updated := nextModel.(model)
 
