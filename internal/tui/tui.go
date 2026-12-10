@@ -20,6 +20,7 @@ const (
 	sidebarWidth     = 26
 	maxCompactDone   = 5
 	shownCompactDone = 3
+	mouseScrollLines = 2 // matches lazygit gui.scrollHeight default for smooth scrolling
 	flashDuration    = 2200 * time.Millisecond
 )
 
@@ -157,6 +158,12 @@ var (
 	styleFooter = lipgloss.NewStyle().
 			Foreground(colorMuted)
 
+	styleScrollThumb = lipgloss.NewStyle().
+				Foreground(colorSecondary)
+
+	styleScrollTrack = lipgloss.NewStyle().
+				Foreground(colorBorder)
+
 	styleSidebarProfile = lipgloss.NewStyle().
 				Bold(true).
 				Foreground(colorMuted)
@@ -221,7 +228,7 @@ func Run(st *store.Store) error {
 	}
 	m.initFollowTarget()
 
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, runErr := p.Run()
 	if watcher != nil {
 		_ = watcher.Close()
@@ -257,6 +264,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.clampScroll()
 		return m, nil
 
 	case watchEventMsg:
@@ -335,11 +343,21 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.clampSelection()
+		m.clampScroll()
 		return m, tea.Batch(cmds...)
 
 	case flashClearMsg:
 		if msg.seq == m.flashSeq {
 			m.flashActive = false
+		}
+		return m, nil
+
+	case tea.MouseMsg:
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			m.scrollBy(-mouseScrollLines)
+		case tea.MouseButtonWheelDown:
+			m.scrollBy(mouseScrollLines)
 		}
 		return m, nil
 
@@ -355,15 +373,24 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scroll = 0
 			return m, nil
 		case "j", "down":
-			m.scroll++
+			m.scrollBy(1)
 			return m, nil
 		case "k", "up":
-			if m.scroll > 0 {
-				m.scroll--
-			}
+			m.scrollBy(-1)
 			return m, nil
-		case "g":
+		case "ctrl+d", "pgdown":
+			_, listH, _ := m.viewportMetrics()
+			m.scrollBy(maxInt(1, listH/2))
+			return m, nil
+		case "ctrl+u", "pgup":
+			_, listH, _ := m.viewportMetrics()
+			m.scrollBy(-maxInt(1, listH/2))
+			return m, nil
+		case "g", "home":
 			m.scroll = 0
+			return m, nil
+		case "G", "end":
+			m.scroll = m.maxScroll()
 			return m, nil
 		case "tab":
 			if len(m.state.Profiles) > 1 {
@@ -803,11 +830,60 @@ func (m model) renderSidebar(width, height int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (m model) renderTodoList(profileName string, proj *store.Project, width, height int, compact bool) string {
-	if len(proj.Todos) == 0 {
-		return styleFooter.Render("No todos in this project yet.")
+func (m model) viewportMetrics() (listW, listH int, compact bool) {
+	w := m.width
+	h := m.height
+	if w <= 0 {
+		w = 60
 	}
+	if h <= 0 {
+		h = 24
+	}
+	if w >= narrowBreakpoint {
+		innerW := maxInt(60, w-2)
+		contentH := maxInt(5, h-4)
+		rightW := maxInt(30, innerW-sidebarWidth-3)
+		return rightW, maxInt(2, contentH-2), false
+	}
+	innerW := maxInt(20, w-2)
+	prof, proj := m.currentSelection()
+	reserved := 5
+	if m.renderOtherProjectsLine(prof, proj, innerW) != "" {
+		reserved++
+	}
+	return innerW, maxInt(3, h-reserved), true
+}
 
+func (m model) maxScroll() int {
+	prof, proj := m.currentSelection()
+	if prof == nil || proj == nil || len(proj.Todos) == 0 {
+		return 0
+	}
+	listW, listH, compact := m.viewportMetrics()
+	lines := m.buildTodoLines(prof.Name, proj, listW, compact)
+	if len(lines) > listH && listW > 12 {
+		// Recompute with 2-column scrollbar gutter so wrapping stays exact.
+		lines = m.buildTodoLines(prof.Name, proj, listW-2, compact)
+	}
+	return maxInt(0, len(lines)-listH)
+}
+
+func (m *model) clampScroll() {
+	maxS := m.maxScroll()
+	if m.scroll > maxS {
+		m.scroll = maxS
+	}
+	if m.scroll < 0 {
+		m.scroll = 0
+	}
+}
+
+func (m *model) scrollBy(delta int) {
+	m.scroll += delta
+	m.clampScroll()
+}
+
+func (m model) buildTodoLines(profileName string, proj *store.Project, width int, compact bool) []string {
 	var doingItems, blockedItems, todoItems, doneItems []store.Todo
 	for _, td := range proj.Todos {
 		switch td.Status {
@@ -899,21 +975,69 @@ func (m model) renderTodoList(profileName string, proj *store.Project, width, he
 			lines = append(lines, styleFooter.Render(fmt.Sprintf("  +%d earlier done (press c)", hidden)))
 		}
 	}
+	return lines
+}
 
-	// Apply vertical scroll
-	maxScroll := maxInt(0, len(lines)-height)
-	scroll := m.scroll
-	if scroll > maxScroll {
-		scroll = maxScroll
+func (m model) renderTodoList(profileName string, proj *store.Project, width, height int, compact bool) string {
+	if len(proj.Todos) == 0 {
+		return styleFooter.Render("No todos in this project yet.")
 	}
-	end := minInt(len(lines), scroll+height)
-	visibleLines := lines[scroll:end]
+
+	lines := m.buildTodoLines(profileName, proj, width, compact)
+	showScrollbar := len(lines) > height && width > 12
+	contentW := width
+	if showScrollbar {
+		contentW = width - 2
+		lines = m.buildTodoLines(profileName, proj, contentW, compact)
+	}
+
+	total := len(lines)
+	maxS := maxInt(0, total-height)
+	scroll := m.scroll
+	if scroll > maxS {
+		scroll = maxS
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	end := minInt(total, scroll+height)
+	visibleLines := make([]string, 0, height)
+	visibleLines = append(visibleLines, lines[scroll:end]...)
 
 	// Pad to height so footer stays anchored at bottom cleanly.
 	for len(visibleLines) < height {
 		visibleLines = append(visibleLines, "")
 	}
-	return strings.Join(visibleLines, "\n")
+
+	if !showScrollbar {
+		return strings.Join(visibleLines, "\n")
+	}
+
+	thumbSize := maxInt(1, (height*height)/total)
+	if thumbSize > height {
+		thumbSize = height
+	}
+	thumbStart := 0
+	if maxS > 0 && height > thumbSize {
+		thumbStart = (scroll * (height - thumbSize)) / maxS
+	}
+	thumbEnd := thumbStart + thumbSize
+
+	out := make([]string, height)
+	for i := 0; i < height; i++ {
+		line := visibleLines[i]
+		lw := lipgloss.Width(line)
+		pad := contentW - lw
+		if pad < 0 {
+			pad = 0
+		}
+		bar := styleScrollTrack.Render("│")
+		if i >= thumbStart && i < thumbEnd {
+			bar = styleScrollThumb.Render("┃")
+		}
+		out[i] = line + strings.Repeat(" ", pad+1) + bar
+	}
+	return strings.Join(out, "\n")
 }
 
 func renderDoingItem(td store.Todo, width int, flashed bool) []string {

@@ -83,7 +83,9 @@ Run `pace` with no arguments to open the read-only live HUD. It adapts automatic
 | `tab` / `shift+tab` | Switch profile |
 | `1`–`9` | Jump to profile by index |
 | `h` / `l`, `←` / `→`, `[` / `]` | Switch project |
-| `j` / `k`, `↑` / `↓`, `g` | Scroll list / jump to top |
+| `j` / `k`, `↑` / `↓`, mouse wheel | Scroll list (2 lines per wheel tick) |
+| `ctrl+u` / `ctrl+d`, `pgup` / `pgdn` | Half-page scroll |
+| `g` / `G` | Jump to top / bottom |
 | `f` | Cycle follow mode (`LOCAL` / `LIVE` / `PINNED`) |
 | `c` | Expand or collapse completed items |
 | `q` / `ctrl+c` | Quit |

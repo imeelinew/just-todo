@@ -1,8 +1,11 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/imeelinew/pace/internal/store"
 )
@@ -99,5 +102,54 @@ func TestWrapWordsCJK(t *testing.T) {
 	joined := strings.Join(lines, "")
 	if joined != "实现全局并发存储与文件锁机制并在窄屏下自动换行" {
 		t.Fatalf("wrap dropped characters: got %q", joined)
+	}
+}
+
+func TestMouseWheelScrollAndClamping(t *testing.T) {
+	s := store.NewEmptyState()
+	var titles []string
+	titles = append(titles, "[~] Active task at top")
+	for i := 1; i <= 20; i++ {
+		titles = append(titles, fmt.Sprintf("[x] Completed item %d", i))
+	}
+	_, _ = s.AddTodos("kit", "paste-redesign", titles, false, false)
+
+	m := model{
+		state:       s,
+		mode:        followGlobal,
+		showAllDone: true,
+		width:       100,
+		height:      16,
+	}
+	m.initFollowTarget()
+
+	// At scroll=0, active task and scrollbar thumb must both appear
+	viewTop := m.View()
+	if !strings.Contains(viewTop, "Active task at top") || !strings.Contains(viewTop, "┃") {
+		t.Fatalf("expected top active task and scrollbar:\n%s", viewTop)
+	}
+
+	// Wheel down moves by lazygit default (2 lines)
+	nextM, _ := m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	m = nextM.(model)
+	if m.scroll != mouseScrollLines {
+		t.Fatalf("expected scroll=%d after wheel down, got %d", mouseScrollLines, m.scroll)
+	}
+
+	// Repeated wheel down clamps tightly to maxScroll (no overshoot)
+	maxS := m.maxScroll()
+	for i := 0; i < 40; i++ {
+		nextM, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+		m = nextM.(model)
+	}
+	if m.scroll != maxS {
+		t.Fatalf("expected scroll clamped at maxScroll=%d, got %d", maxS, m.scroll)
+	}
+
+	// Single wheel up responds immediately from bottom
+	nextM, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
+	m = nextM.(model)
+	if m.scroll != maxS-mouseScrollLines {
+		t.Fatalf("expected immediate scroll up to %d, got %d", maxS-mouseScrollLines, m.scroll)
 	}
 }
